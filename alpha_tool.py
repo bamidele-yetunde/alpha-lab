@@ -1292,6 +1292,13 @@ def pyramid_boosts(cfg):
         n = counts.get(f"{region}/D{delay}/{cat.upper()}", 0) if cat else 3
         if n < 3:
             out[ds if region == "USA" else f"{ds}@{region}"] = boost if n else new
+    # The Power Pool theme's recommended datasets in its region weigh more (user pasted the ASI Dec'26 theme,
+    # 2026-11-22): `power_pool_theme.datasets` x `dataset_boost`.
+    theme = cfg.get("power_pool_theme") or {}
+    if theme_region(cfg):
+        for ds in theme.get("datasets", []):
+            key = f"{ds}@{theme['region']}"
+            out[key] = out.get(key, 1.0) * theme.get("dataset_boost", 1.5)
     return out
 
 
