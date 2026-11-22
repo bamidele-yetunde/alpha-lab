@@ -32,7 +32,8 @@ PERSONA_GAP_HOURS = 6                     # a pending check is looked at for at 
 NIGHT_END_HOUR = 6                        # no new face ID checks opened by the bot itself 00:00-06:00
 BEDTIME = (20, 40, 21, 0)                 # user sleeps 21:00 (2026-11-20): offer a renewal 20:40-21:00 local
 BEDTIME_MIN_GAIN_HOURS = 1                # ... only when renewing then adds at least this much session time
-REMIND_MINUTES = 10                       # an unused renewal link is sent once more this close to the end
+LINK_LIFE_MINUTES = 9                     # a face ID link stops working after ~11 min (seen 2026-11-21)
+RENEW_GAP_MINUTES = 25                    # without /renew, no new renewal check sooner than this after the last
 LOG = print                               # alpha_tool sets its log() here, so login events reach activity_log.txt
 
 
@@ -120,24 +121,25 @@ class Brain:
                 self._renewal = (s, p["url"])
         if getattr(self, "_renewal", None):
             url = self._renewal[1]
-            p = self._pending_face_id() or {}
-            if asked:
+            if asked and self._minutes_since_open() < LINK_LIFE_MINUTES:
                 LOG("RENEW: /renew received; the open link is sent again")
                 telegram(f"\U0001F510 Here is the renewal link again (still valid):\n{esc(url)}")
-            elif left <= REMIND_MINUTES * 60 and p and not p.get("reminded"):
-                p["reminded"] = True
-                PERSONA.write_text(json.dumps(p), encoding="utf-8")
-                LOG(f"RENEW: reminder sent, session ends in {max(left, 0) / 60:.0f} min")
-                telegram(f"⏰ Reminder: the bot's BRAIN session ends in {max(left, 0) / 60:.0f} min. "
-                         f"Renew with your face ID so it doesn't stop:\n{esc(url)}")
+                asked = False
+            before = getattr(self, "expires_at", 0)
             self._poll_renewal()
-            return
+            if not asked or getattr(self, "expires_at", 0) != before:  # nothing asked, or just renewed
+                return
+            self._renewal = None  # /renew with a link too old to work: open a fresh one below
+        # 2026-11-22: BRAIN's renewal links expire after about 11 minutes. Watching them across chunks meant each
+        # expiry opened a new check at once (3 in 26 minutes on Nov 21). Without /renew, a new check is opened only
+        # `RENEW_GAP_MINUTES` after the last one, so at most 2 per session end (about 40 and 15 minutes before).
         bedtime = self._bedtime(left)
         if asked:
             reason = "you sent /renew"
         elif bedtime:
             reason = "bedtime"
-        elif left <= minutes_before * 60 and not self._pending_face_id():
+        elif (left <= minutes_before * 60 and not self._pending_face_id()
+              and self._minutes_since_open() >= RENEW_GAP_MINUTES):
             reason = "session ending"
         else:
             return
@@ -170,11 +172,21 @@ class Brain:
                 telegram(f"\U0001F319 Going to bed soon? The bot's BRAIN session ends at {ends}. Renew it now with "
                          f"your face ID and the bot keeps working until about {until}:\n{esc(url)}")
             else:
-                telegram(f"\U0001F510 The bot's BRAIN session ends at {ends}. Renew it now with your face ID so the "
-                         f"bot keeps working without a gap (a fresh 4 hours from when you finish):\n{esc(url)}")
+                telegram(f"\U0001F510 The bot's BRAIN session ends at {ends} (in {max(left, 0) / 60:.0f} min). Renew "
+                         f"it now with your face ID so the bot keeps working without a gap (a fresh 4 hours from when "
+                         f"you finish). The link works for about 10 minutes; send /renew any time for a new one:\n"
+                         f"{esc(url)}")
         elif asked:
             telegram(f"⚠️ /renew: BRAIN did not give a face ID link this time ({r.status_code}). "
                      "The bot asks again before the session ends.")
+
+    @staticmethod
+    def _minutes_since_open():
+        """Minutes since the bot last opened a face ID check (kept after the link expires); large if never."""
+        try:
+            return (time.time() - json.loads(PERSONA.read_text(encoding="utf-8")).get("opened_at", 0)) / 60
+        except (OSError, ValueError):
+            return 1e9
 
     def _bedtime(self, left):
         """20:40-21:00 local, once: renewing now must add at least `BEDTIME_MIN_GAIN_HOURS`, no link may be
