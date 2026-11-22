@@ -739,7 +739,8 @@ def auto_submit(ready, cfg):
         if kind == "POWER_POOL" and not power_pool_window(cfg):
             continue
         tier = value_tier(r, cfg, prod_now)
-        if tier == "WEAK" and kind != "POWER_POOL":  # user, 2026-11-10: the Power Pool slot is used regardless
+        # User, 2026-11-10: the Power Pool slot is used regardless; 2026-11-22: so are pyramid builders (Master push)
+        if tier == "WEAK" and kind != "POWER_POOL" and not (pyr and (cfg.get("pyramid_push") or {}).get("allow_weak")):
             continue
         if tier in ("CLOSE", "WEAK") and not evening:
             continue  # a TOP alpha may still turn up today; this one takes the slot in the evening if not
@@ -853,7 +854,9 @@ def requeue_once(cfg):
     for c in load_csv(CHECKS):
         if c["verdict"] in ("PASS", "FAIL", "RETRY"):
             latest[c["alpha_id"]] = c
-    sharpe = {r["alpha_id"]: num(r["sharpe"]) for r in load_csv(RESULTS) if r["alpha_id"]}
+    results = load_csv(RESULTS)
+    sharpe = {r["alpha_id"]: num(r["sharpe"]) for r in results if r["alpha_id"]}
+    region = {r["alpha_id"]: json.loads(r["settings"] or "{}").get("region", "USA") for r in results if r["alpha_id"]}
     prod = load_prodcorr()
     subs = {s["id"] for s in load_csv(SUBMITTED)}
     fails = {a: set(c["failed"].split(";")) for a, c in latest.items()
@@ -874,6 +877,10 @@ def requeue_once(cfg):
          lambda a, f: f <= QUOTA_CHECKS | {"NOT_ROBUST"} and "POWER_POOL_SUBMISSION" in f,
          "DAILY LIMIT: {n} alphas wrongly recorded as failures because BRAIN's daily Power Pool limit was reached "
          "queued for a fresh check"),
+        ("pyramid_robust_requeued", "re-check: pyramid push, our robustness rule no longer blocks this region",
+         lambda a, f: "NOT_ROBUST" in f and f <= REGULAR_BAR | {"NOT_ROBUST"} | QUOTA_CHECKS
+         and region.get(a, "USA") in (cfg.get("pyramid_push") or {}).get("waive_robustness_regions", []),
+         "PYRAMID PUSH: {n} alphas in new regions blocked only by our robustness rule queued for a fresh check"),
     ]
     now = datetime.now().isoformat(timespec="seconds")
     for flag, detail, wanted, message in rounds:
@@ -1059,7 +1066,9 @@ def write_reports(cfg):
     ready, backups, failing = build_basket(supers + know.shortlist(200, all_passes=True), cfg)
     # User, 2026-11-10: the Power Pool slot is used every day, so weak Power Pool alphas stay on the list; they sort
     # last (submission_order: tier first, prize theme next), and AMER-low ones don't count as the theme's.
-    weak = {r["alpha_id"] for r in ready if value_tier(r, cfg) == "WEAK" and alpha_kind(r, know.checks) != "POWER_POOL"}
+    weak_ok = pyramid_push_ids(ready, cfg) if (cfg.get("pyramid_push") or {}).get("allow_weak") else {}
+    weak = {r["alpha_id"] for r in ready if value_tier(r, cfg) == "WEAK" and alpha_kind(r, know.checks) != "POWER_POOL"
+            and r["alpha_id"] not in weak_ok}
     ready = submission_order([r for r in ready if r["alpha_id"] not in weak], cfg, know.checks)
     backups.update({a: (0.0, "margin too low to be worth a slot") for a in weak})
     # Consultant quota (BRAIN docs, "BRAIN Genius"): 4 Alphas and 1 SuperAlpha per day. Show only as many
@@ -1699,6 +1708,13 @@ def verify(alpha_id, cfg, brain_allowed=True):
         if pc is not None and pc < cfg.get("unique_prod_corr", 0.7):
             waived = f"RISKY (unique, production correlation {pc}; our robustness rule waived: {', '.join(problems)})"
             problems = []
+    # User, 2026-11-22 ("do anything to get me to Master"): until `pyramid_push.until`, our own robustness rule
+    # doesn't block alphas in a region where few alphas are submitted; BRAIN's check still decides.
+    push_cfg = cfg.get("pyramid_push") or {}
+    if (problems and not blocked and push_cfg.get("until", "") >= brain_today()
+            and alpha_region(alpha_id) in push_cfg.get("waive_robustness_regions", [])):
+        waived = f"RISKY (pyramid push; our robustness rule waived: {', '.join(problems)})"
+        problems = []
     local = round(corr, 4) if corr is not None else ""
     failed, details = [], []
     if blocked:

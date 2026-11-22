@@ -468,7 +468,7 @@
   "prod_corr_budget_seconds": 120,
   "regular_after_hour_et": 0,
   "regular_daily_quota": 1,
-  "focus_region": "auto",
+  "focus_region": "ASI",
   "focus_target": 10,
   "focus_regular_quota": 4,
   "focus_boost": 5,
@@ -512,6 +512,8 @@
     "cells": ["GLB/D1/MODEL", "GLB/D1/FUNDAMENTAL", "GBR/D1/ANALYST", "TWN/D1/MODEL", "USA/D1/NEWS", "USA/D1/OPTION"],
     "any_open": true,
     "extra_regular": 2,
+    "allow_weak": true,
+    "waive_robustness_regions": ["ASI", "EUR", "CHN", "KOR", "TWN", "AMR", "DEU", "GBR"],
     "until": "2026-12-31"
   }
 }
