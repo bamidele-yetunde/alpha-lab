@@ -107,7 +107,7 @@
   "region_share": {
     "USA": 0.15,
     "EUR": 0.11,
-    "GLB": 0.11,
+    "GLB": 0.21,
     "ASI": 0.21,
     "CHN": 0.06,
     "KOR": 0.06,
@@ -474,9 +474,9 @@
   "focus_boost": 5,
   "focus_fallback_after_hour_et": 0,
   "focus_fallback_quota": 1,
-  "pyramid_boost": 1.3,
+  "pyramid_boost": 2.0,
   "pyramid_submit_bonus": 0.15,
-  "pyramid_new_boost": 1.15,
+  "pyramid_new_boost": 1.8,
   "simple_bonus": 0.05,
   "new_field_bonus": 0.05,
   "osmosis": {
