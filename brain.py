@@ -106,8 +106,8 @@ class Brain:
         """Called between cycles. When the session ends within `minutes_before`, open ONE face ID check in
         a separate connection and send you the link, so you can renew before the bot stops. Also completes a
         renewal you have just finished. Never blocks.
-        2026-11-20 (user): also on /renew (or /login) sent to the Telegram bot, at bedtime (`BEDTIME`), and the
-        open link is sent once more `REMIND_MINUTES` before the end. Every link is still one you complete."""
+        2026-11-20 (user): also on /renew (or /login) sent to the Telegram bot and at bedtime (`BEDTIME`).
+        Every link is still one you complete."""
         from notify import commands, esc, telegram
         left = getattr(self, "expires_at", 0) - time.time()
         asked = wants_link(commands())
