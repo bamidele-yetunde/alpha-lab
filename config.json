@@ -506,7 +506,9 @@
     "until": "2026-11-22"
   },
   "pyramid_push": {
-    "cells": ["GLB/D1/ANALYST"],
+    "cells": ["GLB/D1/MODEL", "GLB/D1/FUNDAMENTAL", "GBR/D1/ANALYST", "TWN/D1/MODEL", "USA/D1/NEWS", "USA/D1/OPTION"],
+    "any_open": true,
+    "extra_regular": 2,
     "until": "2026-12-31"
   }
 }

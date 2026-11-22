@@ -712,7 +712,7 @@ def auto_submit(ready, cfg):
     def theme_rank(r):  # the Power Pool slot goes to the prize theme's region first
         kind = r.get("kind") or ("SUPER" if r.get("super") else "REGULAR")
         if r["alpha_id"] in push:
-            return -1
+            return push[r["alpha_id"]] - 3
         return 0 if kind == "POWER_POOL" and region_of_alpha.get(r["alpha_id"]) == theme and r["alpha_id"] not in low else 1
     evening = et_hour() >= (cfg.get("value_rank") or {}).get("close_after_hour_et", 16)
     prod_now = load_prodcorr()
@@ -721,16 +721,20 @@ def auto_submit(ready, cfg):
                                          region_rank(r["alpha_id"]), theme_rank(r),
                                          tier_rank[value_tier(r, cfg, prod_now)]))
     fallback = focus_fallback_room(cfg, focus)
+    extra = pyramid_extra(cfg)
+    pyr_fallback = focus_fallback_room(cfg, focus, extra)  # other-region slots for pyramid builders
     used["REGULAR"] -= build_used  # region_build submissions have their own slots
     for r in ready:
         kind = r.get("kind") or ("SUPER" if r.get("super") else "REGULAR")
         aid = r["alpha_id"]
+        pyr = kind == "REGULAR" and aid in push  # user, 2026-11-22: may use the `extra_regular` slots
         # Regular alphas leave today's Power Pool slot free (user's plan: 1 SuperAlpha, 1 Power Pool, 1 regular).
         pp_left = max(0, quota["POWER_POOL"] - used["POWER_POOL"]) if kind == "REGULAR" else 0
         shared_full = kind != "SUPER" and used["REGULAR"] + used["POWER_POOL"] + build_used >= shared - pp_left
         region = region_of_alpha.get(aid) or alpha_region(aid)
         building = kind == "REGULAR" and build.get(region, 0) > 0
-        if (used[kind] >= quota[kind] and not building) or shared_full or tried.get(aid) == today:
+        if ((used[kind] >= quota[kind] + (extra if pyr else 0) and not building) or shared_full
+                or tried.get(aid) == today):
             continue
         if kind == "POWER_POOL" and not power_pool_window(cfg):
             continue
@@ -742,7 +746,7 @@ def auto_submit(ready, cfg):
         if kind == "POWER_POOL" and theme and (region != theme or aid in low) and not evening:
             continue  # the prize theme's region gets the day first
         other_region = kind == "REGULAR" and focus and region != focus and not building
-        if other_region and fallback <= 0:
+        if other_region and (pyr_fallback if pyr else fallback) <= 0:
             continue  # building the focus region's pool to 10 for its SuperAlphas
         if kind == "REGULAR" and not regular_window(cfg):
             continue
@@ -809,6 +813,7 @@ def auto_submit(ready, cfg):
             else:
                 used[kind] += 1
             fallback -= 1 if other_region else 0
+            pyr_fallback -= 1 if other_region else 0
             submitted_any = True
             st = alpha.get("is") or {}
             counts = (f"{used['SUPER']}/{quota['SUPER']} SuperAlpha, {used['POWER_POOL']}/{quota['POWER_POOL']} "
@@ -961,7 +966,7 @@ def auto_focus_region(cfg):
     return best
 
 
-def focus_fallback_room(cfg, focus):
+def focus_fallback_room(cfg, focus, extra=0):
     """User, 2026-10-28 (option b): the focus region keeps first claim on regular slots, but from
     `focus_fallback_after_hour_et` (14 = 19:00 Lagos) up to `focus_fallback_quota` (1) regular alpha of another
     region may be submitted a day: on 28 Oct 22 verified IND/USA alphas waited while no TWN alpha passed."""
@@ -978,7 +983,7 @@ def focus_fallback_room(cfg, focus):
     today = brain_today()
     used = sum(1 for s in load_csv(SUBMITTED) if (s.get("submitted_at") or "")[:10] == today
                and s.get("type", "REGULAR") == "REGULAR" and (s.get("region") or "USA") != focus)
-    return max(0, cfg.get("focus_fallback_quota", 1) - used)
+    return max(0, cfg.get("focus_fallback_quota", 1) + extra - used)
 
 
 def build_room(cfg):
@@ -1079,15 +1084,23 @@ def write_reports(cfg):
         if room_left.get(reg, 0) > 0:
             room_left[reg] -= 1
             building.add(r["alpha_id"])
+    # User, 2026-11-22: alphas that build a pyramid may use `pyramid_push.extra_regular` more regular slots.
+    push, extra = pyramid_push_ids(ready, cfg), pyramid_extra(cfg)
+    n_push = sum(1 for r in ready if alpha_kind(r, know.checks) == "REGULAR" and r["alpha_id"] in push
+                 and r["alpha_id"] not in building)
     if focus:  # only the focus region's regular alphas until it has enough for SuperAlphas
         others = [r["alpha_id"] for r in ready if alpha_kind(r, know.checks) == "REGULAR"
                   and alpha_region(r["alpha_id"]) != focus and r["alpha_id"] not in building]
-        held = set(others[focus_fallback_room(cfg, focus):])  # the best one(s) take the evening fallback slot
+        fb, fb_pyr = focus_fallback_room(cfg, focus), focus_fallback_room(cfg, focus, extra)
+        keep = fb + min(max(0, fb_pyr - fb), sum(1 for a in others if a in push))
+        held = set(others[keep:])  # pyramid builders sort first, so they keep the extra slots
         ready = [r for r in ready if r["alpha_id"] not in held]
         backups.update({h: (0.0, f"today's quota of {focus}-only regular alphas") for h in held})
+    base_left = max(0, regular_quota(cfg) - (used["REGULAR"] - build_used))
+    pyr_left = max(0, regular_quota(cfg) + extra - (used["REGULAR"] - build_used))
     regular_room = 0 if not regular_window(cfg) else min(
         max(0, shared_room - min(len(pool_ready), pool_room)),
-        max(0, regular_quota(cfg) - (used["REGULAR"] - build_used)) + len(building))
+        base_left + min(pyr_left - base_left, n_push) + len(building))
     # Pool-building alphas first among regular ones, so the quota trim below keeps them.
     ready.sort(key=lambda r: alpha_kind(r, know.checks) == "REGULAR" and r["alpha_id"] not in building)
     # An alpha already tried today gets no second attempt today, so it must not hold a slot another could use.
@@ -1336,23 +1349,34 @@ def pyramid_push_ids(rows, cfg):
     first, ahead of the prize theme; the push ends by itself once the pyramid is complete."""
     from learner import fields_in
     push = cfg.get("pyramid_push") or {}
-    if not push.get("cells") or push.get("until", "") < brain_today():
-        return set()
+    if not (push.get("cells") or push.get("any_open")) or push.get("until", "") < brain_today():
+        return {}
     counts, cats = pyramid_counts(cfg)
-    open_cells = {c for c in push["cells"] if counts.get(c, 0) < 3}
-    if not open_cells:
-        return set()
+    named = {c for c in push.get("cells", []) if counts.get(c, 0) < 3}
+    if not named and not push.get("any_open"):
+        return {}
     delay = cfg["settings"]["delay"]
     field_ds = {(f["id"], f.get("region") or "USA"): f["dataset"] for f in load_csv(FIELDS)}
-    out = set()
+    # User, 2026-11-22 (Master: 30 pyramids by Dec 31): with `any_open`, every cell with fewer than 3 alphas
+    # counts. Rank 0 completes a cell (it has 2), 1 adds a second alpha, 2 starts a new cell.
+    out = {}
     for r in rows:
         s = r.get("settings") or {}
         region = (json.loads(s) if isinstance(s, str) else s).get("region", "USA")
         cells = {f"{region}/D{delay}/{dataset_category(field_ds[(f, region)], cats).upper()}"
-                 for f in fields_in(r.get("expression") or "") if (f, region) in field_ds}
-        if cells & open_cells:
-            out.add(r["alpha_id"])
+                 for f in fields_in(r.get("expression") or "") if (f, region) in field_ds
+                 and dataset_category(field_ds[(f, region)], cats)}
+        hit = (cells & named) | ({c for c in cells if counts.get(c, 0) < 3} if push.get("any_open") else set())
+        if hit:
+            out[r["alpha_id"]] = min(2 - min(counts.get(c, 0), 2) for c in hit)
     return out
+
+
+def pyramid_extra(cfg):
+    """Extra regular slots a day for alphas that build a pyramid (`pyramid_push.extra_regular`; user, 2026-11-22:
+    3 regular a day instead of 1 until Dec 31, the extra ones only for pyramid builders)."""
+    push = cfg.get("pyramid_push") or {}
+    return push.get("extra_regular", 0) if push.get("until", "") >= brain_today() else 0
 
 
 def theme_region(cfg):
@@ -1404,7 +1428,7 @@ def submission_order(ready, cfg, checks=None):
     def counts_for_prize(r):  # user, 2026-11-18: until the theme ends, these go ahead of a better margin
         return bool(theme and checks is not None and alpha_kind(r, checks) == "POWER_POOL" and in_theme(r))
     rest = sorted((r for r in ready if not r.get("super")),
-                  key=lambda r: (r["alpha_id"] not in push, not counts_for_prize(r), tier_rank[value_tier(r, cfg, prod)],
+                  key=lambda r: (push.get(r["alpha_id"], 3), not counts_for_prize(r), tier_rank[value_tier(r, cfg, prod)],
                                  not in_theme(r), -num(r["fitness"]) * (1 + lift(r))))
     return supers + rest
 
