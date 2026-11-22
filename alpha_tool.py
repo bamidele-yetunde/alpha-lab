@@ -385,7 +385,8 @@ def run_super_round(cfg, jobs=None):
     for s in subs:
         by_region.setdefault(s.get("region") or "USA", []).append(s["code"])
     eligible = {r: SA.pool_categories(codes, field_dataset) for r, codes in by_region.items()
-                if len(codes) >= sc.get("min_region_alphas", 10)}
+                if len(codes) >= sc.get("min_region_alphas", 10)
+                and not cfg.get("regions", {}).get(r, {}).get("brain_region")}  # no Delay 0 SuperAlphas yet
     jobs = jobs or SA.plan(cfg, eligible, n)
     if not jobs:
         return
@@ -1227,11 +1228,14 @@ def sync_submitted():
         for a in alphas:
             if a["id"] not in known:
                 log(f"NEW SUBMISSION detected on BRAIN: {a['id']} {(a.get('regular') or {}).get('code', '')[:120]}")
+    from learner import scope_label
+    cfg = load_config()
     with SUBMITTED.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=SUBMITTED_COLUMNS)
         writer.writeheader()
         for a in alphas:
             s = a.get("settings") or {}
+            s = {**s, "region": scope_label(s.get("region", "USA"), s.get("delay", 1), cfg)}  # Delay 0 -> "USA0"
             writer.writerow({"id": a["id"], "code": (a.get("regular") or {}).get("code", ""),
                              "universe": s.get("universe"), "decay": s.get("decay"),
                              "neutralization": s.get("neutralization"),
@@ -1294,11 +1298,12 @@ def pyramid_boosts(cfg):
     `pyramid_new_boost`; finished pyramids (3+) keep weight 1. User, 2026-10-29: the typical Expert has 17
     pyramids, you 3-5, and BRAIN's tip of 28 Oct said "You are not using different Datasets"."""
     counts, cats = pyramid_counts(cfg)
-    boost, new, delay = cfg.get("pyramid_boost", 1.3), cfg.get("pyramid_new_boost", 1.15), cfg["settings"]["delay"]
+    from learner import cell_name
+    boost, new = cfg.get("pyramid_boost", 1.3), cfg.get("pyramid_new_boost", 1.15)
     out = {}
     for ds, region in {(r["dataset"], r.get("region") or "USA") for r in load_csv(FIELDS)}:
         cat = dataset_category(ds, cats)
-        n = counts.get(f"{region}/D{delay}/{cat.upper()}", 0) if cat else 3
+        n = counts.get(cell_name(region, cat, cfg), 0) if cat else 3
         if n < 3:
             out[ds if region == "USA" else f"{ds}@{region}"] = boost if n else new
     # The Power Pool theme's recommended datasets in its region weigh more (user pasted the ASI Dec'26 theme,
@@ -1371,7 +1376,7 @@ def pyramid_push_ids(rows, cfg):
     named = {c for c in push.get("cells", []) if counts.get(c, 0) < 3}
     if not named and not push.get("any_open"):
         return {}
-    delay = cfg["settings"]["delay"]
+    from learner import cell_name
     field_ds = {(f["id"], f.get("region") or "USA"): f["dataset"] for f in load_csv(FIELDS)}
     # User, 2026-11-22 (Master: 30 pyramids by Dec 31): with `any_open`, every cell with fewer than 3 alphas
     # counts. Rank 0 completes a cell (it has 2), 1 adds a second alpha, 2 starts a new cell.
@@ -1379,7 +1384,7 @@ def pyramid_push_ids(rows, cfg):
     for r in rows:
         s = r.get("settings") or {}
         region = (json.loads(s) if isinstance(s, str) else s).get("region", "USA")
-        cells = {f"{region}/D{delay}/{dataset_category(field_ds[(f, region)], cats).upper()}"
+        cells = {cell_name(region, dataset_category(field_ds[(f, region)], cats), cfg)
                  for f in fields_in(r.get("expression") or "") if (f, region) in field_ds
                  and dataset_category(field_ds[(f, region)], cats)}
         hit = (cells & named) | ({c for c in cells if counts.get(c, 0) < 3} if push.get("any_open") else set())
@@ -1410,9 +1415,8 @@ def submission_order(ready, cfg, checks=None):
       tie-breakers rank fewer operators and fields per alpha higher; typical Expert 3.5 and 1.4), at most 15%;
     - new fields: `new_field_bonus` (5%) per data field none of your submissions uses, at most 10% (more distinct
       fields rank higher)."""
-    from learner import fields_in, num
+    from learner import cell_name, fields_in, num
     counts, cats = pyramid_counts(cfg)
-    delay = cfg["settings"]["delay"]
     bonus, simple, fresh = (cfg.get("pyramid_submit_bonus", 0.15), cfg.get("simple_bonus", 0.05),
                             cfg.get("new_field_bonus", 0.05))
     field_ds = {(r["id"], r.get("region") or "USA"): r["dataset"] for r in load_csv(FIELDS)}
@@ -1422,7 +1426,7 @@ def submission_order(ready, cfg, checks=None):
         s = r.get("settings") or {}
         region = (json.loads(s) if isinstance(s, str) else s).get("region", "USA")
         fields = fields_in(r["expression"])
-        have = [counts.get(f"{region}/D{delay}/{c.upper()}", 0)
+        have = [counts.get(cell_name(region, c, cfg), 0)
                 for c in {dataset_category(field_ds[(f, region)], cats) for f in fields if (f, region) in field_ds} if c]
         p = bonus if 2 in have else bonus / 2 if 1 in have else bonus / 4 if 0 in have else 0.0
         ops, nf = alpha_shape(r["expression"])
@@ -1975,7 +1979,8 @@ def simulate_jobs(jobs, cfg, cycle):
     def run_batch(batch):
         if past_deadline():
             return []  # not started before the chunk's end: planned again next cycle
-        items = [(job["expression"], {**cfg["settings"], **job["settings"]}) for job in batch]
+        from learner import to_brain
+        items = [(job["expression"], to_brain({**cfg["settings"], **job["settings"]}, cfg)) for job in batch]
         try:
             results = client.simulate_many(items) if size > 1 else [client.simulate(*items[0])]
         except BrainLoginBlocked:
@@ -2249,13 +2254,16 @@ def cmd_fields(args):
 
 def add_datasets(datasets, region="USA", universe=None, delay=None):
     """Download the data fields of these datasets (in one region) into fields.csv. Returns {dataset: count}."""
-    cfg = load_config()["settings"]
+    from learner import brain_scope
+    full = load_config()
+    cfg = full["settings"]
     universe = universe or cfg["universe"]
-    delay = cfg["delay"] if delay is None else delay
+    brain_region, scope_delay = brain_scope(region, full)  # "USA0" -> ("USA", 0)
+    delay = scope_delay if delay is None else delay
     existing = {(r["id"], r.get("region") or "USA"): r for r in load_csv(FIELDS)}
     counts = {}
     for dataset in datasets:
-        fields = brain().data_fields(region, universe, delay, dataset)
+        fields = brain().data_fields(brain_region, universe, delay, dataset)
         for fd in fields:
             existing[(fd["id"], region)] = {
                 "id": fd["id"], "dataset": (fd.get("dataset") or {}).get("id", dataset), "type": fd.get("type"),
@@ -2297,7 +2305,9 @@ def discover_datasets(cfg):
                 and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < cfg.get("dataset_check_hours", 24) * 3600):
             continue
         try:
-            found, params = [], {"instrumentType": st["instrumentType"], "region": region, "delay": st["delay"],
+            from learner import brain_scope
+            b_region, b_delay = brain_scope(region, cfg)
+            found, params = [], {"instrumentType": st["instrumentType"], "region": b_region, "delay": b_delay,
                                  "universe": universe, "limit": 50, "offset": 0}
             while True:
                 r = brain().request("GET", "/data-sets", params=params)
@@ -2422,6 +2432,54 @@ def safe_heartbeat(cfg):
         log(f"Session renewal check failed: {str(e)[:120]}")
 
 
+def weekly_report(cfg):
+    """User, 2026-11-22: every Monday (from 08:00 local), one Telegram message on the way to Master: signals and
+    pyramids against the targets, cells one alpha short, the week's submissions, the Power Pool theme, and pay.
+    Read-only BRAIN requests; once per ISO week."""
+    from datetime import timedelta
+    from notify import esc, telegram
+    now = datetime.now()
+    week = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]:02d}"
+    state = load_notified()
+    if now.weekday() != 0 or now.hour < 8 or state.get("weekly_report") == week:
+        return
+    target = cfg.get("genius_target") or {"name": "Master", "signals": 120, "pyramids": 30, "by": "2026-12-31"}
+    cur = ((brain().request("GET", "/users/self/consultant/summary").json().get("performance") or {})
+           .get("current") or {})
+    pay = brain().request("GET", "/users/self/activities/base-payment").json()
+    week_ago = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    pay_week = sum(v for d, v in ((pay.get("records") or {}).get("records") or []) if d >= week_ago)
+    counts, _ = pyramid_counts(cfg)
+    short = sorted(c for c, n in counts.items() if n == 2)
+    subs = [s for s in load_csv(SUBMITTED) if (s.get("submitted_at") or "")[:10] >= week_ago]
+    kinds = Counter(s.get("type", "REGULAR") for s in subs)
+    days_left = (datetime.fromisoformat(target["by"]) - now).days
+    signals, pyramids = cur.get("alphaCount") or 0, cur.get("pyramidCount") or 0
+    need = max(0, target["pyramids"] - pyramids)
+    lines = [f"📊 Weekly report ({esc(now.strftime('%d %b'))})",
+             f"{esc(target['name'])} by {esc(target['by'])} ({days_left} days left):",
+             f"• Signals {signals}/{target['signals']}" + (" ✓" if signals >= target["signals"] else ""),
+             f"• Pyramids {pyramids}/{target['pyramids']}" + (f": {need} more, about {need / max(days_left / 7, 1):.1f} "
+                                                              "a week needed" if need else " ✓"),
+             f"• One alpha from a new pyramid: {esc(', '.join(short)) or 'none'}",
+             f"This week: {len(subs)} submitted ({esc(', '.join(f'{n} {k.lower()}' for k, n in kinds.items())) or 'none'})"]
+    theme = theme_region(cfg)
+    if theme:
+        start = (cfg.get("power_pool_theme") or {}).get("from", "")
+        n_theme = sum(1 for s in load_csv(SUBMITTED) if (s.get("region") or "USA") == theme
+                      and s.get("type") == "POWER_POOL" and (s.get("submitted_at") or "")[:10] >= start)
+        lines.append(f"{esc(theme)} Power Pool theme: {n_theme} submitted since {esc(start or 'the start')} "
+                     "(5 needed to rank, if the rule is as in November)")
+    lines.append(f"Pay: ${pay_week:.2f} this week, ${(pay.get('current') or {}).get('value', 0):.2f} this month, "
+                 f"${(pay.get('total') or {}).get('value', 0):.2f} in total")
+    if telegram("\n".join(lines)):
+        state = load_notified()
+        state["weekly_report"] = week
+        save_notified(state)
+        log(f"WEEKLY REPORT sent: signals {signals}, pyramids {pyramids}, {len(subs)} submitted this week, "
+            f"pay ${pay_week:.2f} this week")
+
+
 def check_competitions(cfg):
     """Telegram when BRAIN lists a new competition or one changes status (user, 2026-11-13). At most every
     `competition_check_hours`; the first look only records what is there."""
@@ -2463,6 +2521,12 @@ def watch_once(cfg):
         raise
     except Exception as e:
         log(f"COMPETITIONS check failed, will try again: {str(e)[:120]}")
+    try:
+        weekly_report(cfg)
+    except BrainLoginBlocked:
+        raise
+    except Exception as e:
+        log(f"WEEKLY REPORT failed, will try again: {str(e)[:120]}")
     try:
         sync_submitted()
         # Drop what you just submitted, and re-test every ready alpha against all your submissions

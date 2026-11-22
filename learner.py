@@ -125,6 +125,40 @@ def region_of(dataset_label):
     return dataset_label.split("@", 1)[1] if "@" in (dataset_label or "") else "USA"
 
 
+# ---------- scopes: a region label may stand for a BRAIN region at another delay ----------
+# User, 2026-11-22 (Master push): Delay 0 cells are separate pyramids. A label such as "USA0" in `regions` with
+# {"brain_region": "USA", "delay": 0} is treated like any other region everywhere in the bot; only the calls to
+# BRAIN (simulations, data fields, dataset lists) and the reading of submitted alphas translate it.
+
+def brain_scope(label, cfg):
+    """(BRAIN region, delay) of a region label."""
+    prof = cfg.get("regions", {}).get(label, {})
+    return prof.get("brain_region", label), prof.get("delay", cfg["settings"]["delay"])
+
+
+def scope_label(region, delay, cfg):
+    """Region label for a BRAIN region and delay ("USA", 0 -> "USA0" if configured)."""
+    for label, prof in cfg.get("regions", {}).items():
+        if prof.get("brain_region") == region and prof.get("delay") == delay:
+            return label
+    return region
+
+
+def cell_name(label, category, cfg):
+    """BRAIN's pyramid name for a region label and data category, e.g. ("USA0", "pv") -> "USA/D0/PV"."""
+    region, delay = brain_scope(label, cfg)
+    return f"{region}/D{delay}/{category.upper()}"
+
+
+def to_brain(settings, cfg):
+    """Full simulation settings with a region label replaced by BRAIN's region and delay."""
+    s = dict(settings)
+    label = s.get("region", "USA")
+    if cfg.get("regions", {}).get(label, {}).get("brain_region"):
+        s["region"], s["delay"] = brain_scope(label, cfg)
+    return s
+
+
 def type_ok(expr, field_kind):
     """List (VECTOR) fields only inside vec_*(...), and vec_*(...) only around list fields: anything
     else BRAIN rejects ("status FAIL"). 2,365 simulations were lost this way by 2026-10-13, all from
