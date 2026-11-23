@@ -61,16 +61,20 @@ jobs:
       - name: Work and save (encrypted) every ~40 minutes
         run: |
           save() {
-            python state_crypt.py pack > /dev/null || return 1
-            tmp=$(mktemp -d); cp state.enc "$tmp/"
-            git -C "$tmp" init -q -b state
-            git -C "$tmp" add state.enc
-            git -C "$tmp" -c user.name=alpha-factory -c user.email=alpha-factory@users.noreply.github.com commit -q -m "state"
+            # Each attempt encrypts afresh: on 2026-11-23 GitHub's secret scanner rejected saves because a
+            # random stretch of the encrypted text looked like a cloud access key. New encryption = new text.
+            ok=1
             for i in 1 2 3; do
-              git -C "$tmp" push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" state && break
+              python state_crypt.py pack > /dev/null || return 1
+              tmp=$(mktemp -d); cp state.enc "$tmp/"
+              git -C "$tmp" init -q -b state
+              git -C "$tmp" add state.enc
+              git -C "$tmp" -c user.name=alpha-factory -c user.email=alpha-factory@users.noreply.github.com commit -q -m "state"
+              if git -C "$tmp" push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" state; then ok=0; rm -rf "$tmp"; break; fi
+              rm -rf "$tmp"
               sleep 20
             done
-            rm -rf "$tmp"
+            return $ok
           }
           alert() { python -c "import sys; from notify import telegram; telegram(sys.argv[1])" "$1" || true; }
           # At most one problem alert per hour: on 2026-10-15 a crash loop sent ~1,150 alerts in 3 hours.
@@ -126,12 +130,12 @@ jobs:
         if: always()
         run: |
           if [ -f results.csv ]; then
-            python state_crypt.py pack > /dev/null
-            tmp=$(mktemp -d); cp state.enc "$tmp/"
-            git -C "$tmp" init -q -b state
-            git -C "$tmp" add state.enc
-            git -C "$tmp" -c user.name=alpha-factory -c user.email=alpha-factory@users.noreply.github.com commit -q -m "state"
             for i in 1 2 3; do
+              python state_crypt.py pack > /dev/null  # fresh encryption each attempt (see save() above)
+              tmp=$(mktemp -d); cp state.enc "$tmp/"
+              git -C "$tmp" init -q -b state
+              git -C "$tmp" add state.enc
+              git -C "$tmp" -c user.name=alpha-factory -c user.email=alpha-factory@users.noreply.github.com commit -q -m "state"
               git -C "$tmp" push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" state && break
               sleep 20
             done
