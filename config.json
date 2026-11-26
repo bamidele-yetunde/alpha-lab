@@ -108,7 +108,7 @@
     "USA": 0.15,
     "EUR": 0.11,
     "GLB": 0.21,
-    "ASI": 0.21,
+    "ASI": 0.40,
     "CHN": 0.06,
     "KOR": 0.06,
     "TWN": 0.06,
@@ -516,7 +516,7 @@
     "until": "2026-12-20",
     "datasets": ["ai_news_scores", "mmp_nlp_sentiment", "model207", "sentiment7", "behavioral_signals",
                  "fundamental4", "model307", "news85", "price_signal_dl", "corporate_news_index"],
-    "dataset_boost": 1.5
+    "dataset_boost": 2.5
   },
   "pyramid_push": {
     "cells": ["GLB/D1/MODEL", "GLB/D1/FUNDAMENTAL", "GBR/D1/ANALYST", "TWN/D1/MODEL", "USA/D1/NEWS", "USA/D1/OPTION"],
