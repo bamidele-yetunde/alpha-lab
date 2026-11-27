@@ -1680,6 +1680,18 @@ def settle_prod_error(checks, alpha_id, cfg):
             {**c, "result": "PASS" if prod < limit else "FAIL", "value": prod, "limit": limit} for c in checks]
 
 
+def last_power_pool_submit():
+    """When your latest Power Pool alpha was submitted, as local time (like checks.csv's checked_at), or ""."""
+    times = []
+    for s in load_csv(SUBMITTED):
+        if s.get("type") == "POWER_POOL" and s.get("submitted_at"):
+            try:
+                times.append(datetime.fromisoformat(s["submitted_at"]).astimezone().replace(tzinfo=None))
+            except ValueError:
+                pass
+    return max(times).isoformat(timespec="seconds") if times else ""
+
+
 def alpha_kind(r, checks):
     """SUPER, POWER_POOL (passes BRAIN's check only as a Power Pool alpha) or REGULAR, for quotas."""
     if r.get("super"):
@@ -1736,7 +1748,12 @@ def verify(alpha_id, cfg, brain_allowed=True):
     # Passed BRAIN before and only re-checked because you submitted something since: the exact
     # PnL check against every submission (incl. the new one) is enough, no need to wait for BRAIN.
     earlier = [c for c in load_csv(CHECKS) if c["alpha_id"] == alpha_id and c["verdict"] in ("PASS", "FAIL")]
-    if (earlier and earlier[-1]["verdict"] == "PASS" and corr is not None
+    # A Power Pool pass goes stale once another Power Pool alpha is submitted: BRAIN's POWER_POOL_CORRELATION
+    # (limit 0.5 against your Power Pool alphas) can then fail, and the alpha is judged as a regular one
+    # (wpQ7qk62: passed 2026-11-08, refused 2026-11-26 at Power Pool correlation 0.68). Such passes are re-checked.
+    stale_pool = (bool(earlier) and POWER_POOL_TAG in earlier[-1]["detail"]
+                  and earlier[-1]["checked_at"] < last_power_pool_submit())
+    if (earlier and earlier[-1]["verdict"] == "PASS" and corr is not None and not stale_pool
             and earlier[-1]["checked_at"] >= cfg.get("rules_since", "")):  # only a pass under today's rules
         return {"alpha_id": alpha_id, "checked_at": now, "verdict": "PASS", "failed": "",
                 "self_corr": local, "corr_with": closest, "yearly_sharpe": json.dumps(sharpes),
