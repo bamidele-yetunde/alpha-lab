@@ -717,7 +717,7 @@ def auto_submit(ready, cfg):
         return 0 if kind == "POWER_POOL" and region_of_alpha.get(r["alpha_id"]) == theme and r["alpha_id"] not in low else 1
     evening = et_hour() >= (cfg.get("value_rank") or {}).get("close_after_hour_et", 16)
     prod_now = load_prodcorr()
-    tier_rank = {"TOP": 0, "CLOSE": 1, "WEAK": 2}
+    tier_rank = {"TOP": 0, "CLOSE": 1, "BUSY": 2, "WEAK": 3}
     ready = sorted(ready, key=lambda r: (order.get(r.get("kind") or ("SUPER" if r.get("super") else "REGULAR"), 2),
                                          region_rank(r["alpha_id"]), theme_rank(r),
                                          tier_rank[value_tier(r, cfg, prod_now)]))
@@ -745,6 +745,8 @@ def auto_submit(ready, cfg):
             continue
         if tier in ("CLOSE", "WEAK") and not evening:
             continue  # a TOP alpha may still turn up today; this one takes the slot in the evening if not
+        if tier == "BUSY" and et_hour() < (cfg.get("value_rank") or {}).get("busy_after_hour_et", 12):
+            continue  # turnover over 30% (value factor): only if nothing better turned up by the afternoon
         if kind == "POWER_POOL" and theme and (region != theme or aid in low) and not evening:
             continue  # the prize theme's region gets the day first
         other_region = kind == "REGULAR" and focus and region != focus and not building
@@ -1339,6 +1341,7 @@ def value_tier(r, cfg, prod=None):
     """How much an alpha is likely to be worth, not just whether it passes (user, 2026-11-03).
     TOP: margin >= `top_margin_bps` and production correlation known and under `top_prod_corr`: submit at once.
     CLOSE: anything else that passes: waits until `close_after_hour_et`, so a TOP alpha can take the slot first.
+    BUSY: turnover over `max_turnover` (30%): last, and only from `busy_after_hour_et` (user, 2026-11-30).
     WEAK: margin under `weak_margin_bps`: not submitted, even if it passes. (Near-copies are already taken out
     by build_basket.) SuperAlphas have no margin in supers.csv, so they keep their own rules. The limits are a
     starting point, to be adjusted once real pay and out-of-sample results are tracked."""
@@ -1350,6 +1353,11 @@ def value_tier(r, cfg, prod=None):
     bps = num(margin) * 10000 if margin not in (None, "") else None
     if bps is not None and bps < vr.get("weak_margin_bps", 5):
         return "WEAK"
+    # User, 2026-11-30 (BRAIN help, "How can you earn more Quarterly Payment?": keep turnover under 30% for the
+    # value factor): BUSY alphas go last and only from `busy_after_hour_et`, when nothing better was ready that day.
+    to = r.get("turnover")
+    if to not in (None, "") and num(to) > vr.get("max_turnover", 0.30):
+        return "BUSY"
     pc = (load_prodcorr() if prod is None else prod).get(r["alpha_id"])
     if bps is not None and bps >= vr.get("top_margin_bps", 15) and pc is not None and pc < vr.get("top_prod_corr", 0.7):
         return "TOP"
@@ -1435,7 +1443,7 @@ def submission_order(ready, cfg, checks=None):
         return p + sh + nw
     supers = [r for r in ready if r.get("super")]
     prod = load_prodcorr()
-    tier_rank = {"TOP": 0, "CLOSE": 1, "WEAK": 2}
+    tier_rank = {"TOP": 0, "CLOSE": 1, "BUSY": 2, "WEAK": 3}
     theme = theme_region(cfg)
 
     low = amer_low_ids() if theme else set()

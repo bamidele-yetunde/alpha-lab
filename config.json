@@ -508,7 +508,7 @@
     "top_margin_bps": 15,
     "weak_margin_bps": 5,
     "top_prod_corr": 0.7,
-    "close_after_hour_et": 0
+    "close_after_hour_et": 0, "max_turnover": 0.3, "busy_after_hour_et": 12
   },
   "power_pool_theme": {
     "region": "ASI",
