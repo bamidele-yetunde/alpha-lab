@@ -1,12 +1,14 @@
 name: alpha-factory
 
-# Runs the alpha tool on GitHub's servers around the clock. Each run queues the next one as soon as
-# it starts (it waits until this one ends), so the chain never stops; the hourly schedule is only a
-# backup (GitHub never fired it on 2026-10-07). Each run works ~4.5 hours, saving every ~40 minutes.
+# 12 hours a day only (user, 2026-11-30): 08:00-20:00 Lagos (07:00-19:00 UTC), in two runs of about
+# 6 hours. No run queues another: outside these hours nothing runs. Never make this 24/7 again: GitHub
+# disabled the first repository (alpha-factory) on 2026-11-24 for running around the clock.
+# No new work chunk starts after 18:10 UTC, so work ends by about 19:00 UTC (20:00 Lagos).
 # To stop everything: Actions tab -> alpha-factory -> "..." -> Disable workflow.
 on:
   schedule:
-    - cron: "7 * * * *"
+    - cron: "0 7 * * *"    # 08:00 Lagos
+    - cron: "30 13 * * *"  # 14:30 Lagos
   workflow_dispatch: {}
 
 concurrency:
@@ -15,7 +17,6 @@ concurrency:
 
 permissions:
   contents: write
-  actions: write   # to queue the next run
 
 jobs:
   run:
@@ -51,13 +52,6 @@ jobs:
           python state_crypt.py unpack
           test -f results.csv
 
-      # Only once the state has loaded: a broken run must not requeue itself in a tight loop.
-      - name: Queue the next run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run alpha-factory.yml --ref main -R "${{ github.repository }}" || echo "could not queue the next run (the hourly schedule is the backup)"
-
       - name: Work and save (encrypted) every ~40 minutes
         run: |
           save() {
@@ -84,8 +78,12 @@ jobs:
             if [ $((SECONDS - last_alert)) -ge 3600 ]; then alert "$1"; last_alert=$SECONDS; fi
           }
           fast_fails=0
-          # 270 min of work + one chunk of at most 70 min + saves stays under the 350-min job limit.
-          end=$((SECONDS + 270*60))
+          # Start no chunk after 18:10 UTC (19:10 Lagos), and work at most 270 min (+ one chunk of at most 70 min + saves
+          # stays under the 350-min job limit). A chunk is 40 min, so work ends by about 19:00 UTC (20:00 Lagos).
+          now=$(date -u +%s); stop_at=$(date -u -d "today 18:10" +%s)
+          left=$(( stop_at - now )); [ $left -gt $((270*60)) ] && left=$((270*60))
+          if [ $left -le 0 ]; then echo "outside 08:00-20:00 Lagos: not working"; left=0; fi
+          end=$((SECONDS + left))
           while [ $SECONDS -lt $end ]; do
             # Hard cap per chunk: even if something hangs, progress is still saved and the loop goes on.
             rc=0  # (steps run under bash -e: capture the exit code instead of letting it end the loop)
