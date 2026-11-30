@@ -1308,6 +1308,17 @@ def pyramid_boosts(cfg):
         n = counts.get(cell_name(region, cat, cfg), 0) if cat else 3
         if n < 3:
             out[ds if region == "USA" else f"{ds}@{region}"] = boost if n else new
+    # User, 2026-11-30 (Master: 18 more pyramids by Dec 31): the pyramids named in `pyramid_push.cells` (the 9
+    # unfinished ones plus the chosen new ones) weigh `pyramid_push.target_boost` times more again.
+    push = cfg.get("pyramid_push") or {}
+    targets = set(push.get("cells", [])) if push.get("until", "") >= brain_today() else set()
+    if targets:
+        for ds, region in {(r["dataset"], r.get("region") or "USA") for r in load_csv(FIELDS)}:
+            cat = dataset_category(ds, cats)
+            cell = cell_name(region, cat, cfg) if cat else None
+            if cell in targets and counts.get(cell, 0) < 3:
+                key = ds if region == "USA" else f"{ds}@{region}"
+                out[key] = out.get(key, 1.0) * push.get("target_boost", 1.0)
     # The Power Pool theme's recommended datasets in its region weigh more (user pasted the ASI Dec'26 theme,
     # 2026-11-22): `power_pool_theme.datasets` x `dataset_boost`.
     theme = cfg.get("power_pool_theme") or {}

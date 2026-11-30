@@ -108,15 +108,15 @@
     "USA": 0.15,
     "EUR": 0.11,
     "GLB": 0.21,
-    "ASI": 0.3,
+    "ASI": 0.25,
     "CHN": 0.06,
     "KOR": 0.03,
     "TWN": 0.06,
     "AMR": 0.03,
-    "IND": 0.24,
+    "IND": 0.3,
     "DEU": 0.03,
     "GBR": 0.03,
-    "USA0": 0.12
+    "USA0": 0.18
   },
   "corr_repairs_per_alpha": 3,
   "max_corr_repair_depth": 2,
@@ -456,9 +456,22 @@
       "brain_region": "USA",
       "delay": 0,
       "universe": "TOP3000",
-      "neutralization": ["SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"],
-      "groups": ["subindustry", "industry", "sector"],
-      "decay": [1, 3, 5]
+      "neutralization": [
+        "SUBINDUSTRY",
+        "INDUSTRY",
+        "SECTOR",
+        "MARKET"
+      ],
+      "groups": [
+        "subindustry",
+        "industry",
+        "sector"
+      ],
+      "decay": [
+        1,
+        3,
+        5
+      ]
     }
   },
   "dataset_batch": 40,
@@ -508,22 +521,64 @@
     "top_margin_bps": 15,
     "weak_margin_bps": 5,
     "top_prod_corr": 0.7,
-    "close_after_hour_et": 0, "max_turnover": 0.3, "busy_after_hour_et": 12
+    "close_after_hour_et": 0,
+    "max_turnover": 0.3,
+    "busy_after_hour_et": 12
   },
   "power_pool_theme": {
     "region": "ASI",
     "from": "2026-11-23",
     "until": "2026-12-20",
-    "datasets": ["ai_news_scores", "mmp_nlp_sentiment", "model207", "sentiment7", "behavioral_signals",
-                 "fundamental4", "model307", "news85", "price_signal_dl", "corporate_news_index"],
+    "datasets": [
+      "ai_news_scores",
+      "mmp_nlp_sentiment",
+      "model207",
+      "sentiment7",
+      "behavioral_signals",
+      "fundamental4",
+      "model307",
+      "news85",
+      "price_signal_dl",
+      "corporate_news_index"
+    ],
     "dataset_boost": 2.5
   },
   "pyramid_push": {
-    "cells": ["GLB/D1/MODEL", "GLB/D1/FUNDAMENTAL", "GBR/D1/ANALYST", "TWN/D1/MODEL", "USA/D1/NEWS", "USA/D1/OPTION"],
+    "cells": [
+      "ASI/D1/PV",
+      "GLB/D1/FUNDAMENTAL",
+      "KOR/D1/PV",
+      "TWN/D1/MODEL",
+      "ASI/D1/FUNDAMENTAL",
+      "GBR/D1/ANALYST",
+      "KOR/D1/FUNDAMENTAL",
+      "USA/D1/NEWS",
+      "USA/D1/OPTION",
+      "IND/D1/NEWS",
+      "IND/D1/SENTIMENT",
+      "IND/D1/OPTION",
+      "IND/D1/OTHER",
+      "IND/D1/EARNINGS",
+      "USA/D0/PV",
+      "USA/D0/FUNDAMENTAL",
+      "USA/D0/MODEL",
+      "GLB/D1/NEWS"
+    ],
     "any_open": true,
     "extra_regular": 2,
     "allow_weak": true,
-    "waive_robustness_regions": ["ASI", "EUR", "CHN", "KOR", "TWN", "AMR", "DEU", "GBR", "USA0"],
-    "until": "2026-12-31"
+    "waive_robustness_regions": [
+      "ASI",
+      "EUR",
+      "CHN",
+      "KOR",
+      "TWN",
+      "AMR",
+      "DEU",
+      "GBR",
+      "USA0"
+    ],
+    "until": "2026-12-31",
+    "target_boost": 3.0
   }
 }
