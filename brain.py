@@ -119,6 +119,7 @@ class Brain:
                 s.cookies.update(p["cookies"])
                 s.auth = load_credentials()
                 self._renewal = (s, p["url"])
+                self._watch_renewal()
         if getattr(self, "_renewal", None):
             url = self._renewal[1]
             if asked and self._minutes_since_open() < LINK_LIFE_MINUTES:
@@ -126,7 +127,9 @@ class Brain:
                 telegram(f"\U0001F510 Here is the renewal link again (still valid):\n{esc(url)}")
                 asked = False
             before = getattr(self, "expires_at", 0)
-            self._poll_renewal()
+            with self._renew_lock():
+                if getattr(self, "_renewal", None):
+                    self._poll_renewal()
             if not asked or getattr(self, "expires_at", 0) != before:  # nothing asked, or just renewed
                 return
             self._renewal = None  # /renew with a link too old to work: open a fresh one below
@@ -166,6 +169,7 @@ class Brain:
             url = urljoin(r.url, r.headers["Location"])
             self._remember_face_id(url, s, renewal=True)
             self._renewal = (s, url)
+            self._watch_renewal()
             ends = time.strftime("%H:%M", time.localtime(getattr(self, "expires_at", time.time())))
             if reason == "bedtime":
                 until = time.strftime("%H:%M", time.localtime(time.time() + 4 * 3600))
@@ -179,6 +183,31 @@ class Brain:
         elif asked:
             telegram(f"⚠️ /renew: BRAIN did not give a face ID link this time ({r.status_code}). "
                      "The bot asks again before the session ends.")
+
+    def _renew_lock(self):
+        if "_renew_lock_obj" not in self.__dict__:
+            self._renew_lock_obj = threading.Lock()
+        return self._renew_lock_obj
+
+    def _watch_renewal(self):
+        """User, 2026-12-01: a renewal face ID was asked for again about 30 minutes after the first link. The
+        open link was only looked at between cycles (10+ minutes apart) and BRAIN's renewal links die after
+        about 11 minutes, so a face ID finished at once could be found only after the link had expired (410)
+        and was lost. Now a background thread asks BRAIN every 20 seconds while the link is open."""
+        old = self.__dict__.get("_renewal_watcher")
+        if old and old.is_alive():
+            return
+
+        def run():
+            end = time.time() + 15 * 60
+            while time.time() < end and getattr(self, "_renewal", None):
+                with self._renew_lock():
+                    if getattr(self, "_renewal", None):
+                        self._poll_renewal()
+                time.sleep(20)
+
+        self._renewal_watcher = threading.Thread(target=run, daemon=True, name="renewal-watch")
+        self._renewal_watcher.start()
 
     @staticmethod
     def _minutes_since_open():
