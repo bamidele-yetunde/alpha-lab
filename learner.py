@@ -904,6 +904,39 @@ class Knowledge:
         universe = settings.get("universe", self.cfg["settings"]["universe"])
         return not allowed or universe in allowed
 
+    def plan_slowdowns(self, seen, budget):
+        """Middle path (user, 2026-12-01, review after 30 days): while `value_rank.strict_until` runs, an alpha
+        that passes but trades over `value_rank.hard_max_turnover` can't be submitted (BRAIN's value factor wants
+        turnover under 30%). Retry the strongest of them slower (higher decay, smoothing) instead of dropping them."""
+        vr = self.cfg.get("value_rank") or {}
+        cap = vr.get("hard_max_turnover")
+        if not cap or budget <= 0 or vr.get("strict_until", "") < datetime.now().strftime("%Y-%m-%d"):
+            return []
+        cands = [r for r in self.sims if r["passed"] == "True" and r["alpha_id"] not in self.submitted
+                 and num(r["turnover"]) > cap and not self.children[r["alpha_id"]]
+                 and int(r["depth"] or 0) < self.cfg["max_repair_depth"] + 2]
+        cands.sort(key=lambda r: num(r["fitness"]), reverse=True)
+        base, jobs = self.cfg["settings"], []
+        for r in cands:
+            overrides = json.loads(r["settings"] or "{}")
+            for kind in ("decay_up5", "decay_up15", "decay_linear", "smooth"):
+                if len(jobs) >= budget:
+                    return jobs
+                if kind == r["repair"] and kind in ("smooth", "decay_linear"):
+                    continue
+                result = apply_repair(kind, r["expression"], overrides, base)
+                if not result:
+                    continue
+                expr, settings = result
+                key = (expr, json.dumps(settings, sort_keys=True))
+                if key in seen:
+                    continue
+                seen.add(key)
+                jobs.append({**{k: r[k] for k in ("template", "field", "dataset", "window", "group")},
+                             "expression": expr, "settings": settings, "repair": kind,
+                             "parent": r["alpha_id"], "depth": int(r["depth"] or 0) + 1})
+        return jobs
+
     def plan_repairs(self, done, budget, fields=(), focus=None):
         """focus: in sweep mode, only repair this set of alpha ids (one idea's versions), with a
         lower Sharpe threshold and deeper limit, and no combinations."""
@@ -916,6 +949,8 @@ class Knowledge:
         # Unique alphas first (nobody else trades them), then correlation repairs: those already pass every
         # in-sample check.
         jobs = [] if focus else self.plan_unique_repairs(seen, min(budget, cfg.get("unique_repairs_per_cycle", 15)))
+        if focus is None:
+            jobs += self.plan_slowdowns(seen, min(budget - len(jobs), cfg.get("slowdowns_per_cycle", 8)))
         jobs += self.plan_corr_repairs(seen, budget - len(jobs), fields_by_dataset, focus)
         if focus is None:
             jobs += self.plan_combos(seen, min(budget - len(jobs), cfg.get("combos_per_cycle", 12)))

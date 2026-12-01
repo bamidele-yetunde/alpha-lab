@@ -189,7 +189,8 @@
   "skip_repairs": [
     "neut_none",
     "neut_sector",
-    "universe_swap"
+    "universe_swap",
+    "subtract_corr"
   ],
   "repair_universes": [
     "MINVOL1M",
@@ -523,7 +524,11 @@
     "top_prod_corr": 0.7,
     "close_after_hour_et": 0,
     "max_turnover": 0.3,
-    "busy_after_hour_et": 12
+    "busy_after_hour_et": 12,
+    "strict_until": "2026-12-31",
+    "hard_max_turnover": 0.3,
+    "hard_min_margin_bps": 4,
+    "min_sub_universe_ratio": 0.7
   },
   "power_pool_theme": {
     "region": "ASI",
@@ -566,7 +571,7 @@
     ],
     "any_open": true,
     "extra_regular": 2,
-    "allow_weak": true,
+    "allow_weak": false,
     "waive_robustness_regions": [
       "ASI",
       "EUR",
@@ -580,5 +585,6 @@
     ],
     "until": "2026-12-31",
     "target_boost": 3.0
-  }
+  },
+  "slowdowns_per_cycle": 8
 }

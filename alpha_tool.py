@@ -740,6 +740,8 @@ def auto_submit(ready, cfg):
         if kind == "POWER_POOL" and not power_pool_window(cfg):
             continue
         tier = value_tier(r, cfg, prod_now)
+        if kind != "SUPER" and value_block(r, cfg):
+            continue  # middle path (user, 2026-12-01)
         # User, 2026-11-10: the Power Pool slot is used regardless; 2026-11-22: so are pyramid builders (Master push)
         if tier == "WEAK" and kind != "POWER_POOL" and not (pyr and (cfg.get("pyramid_push") or {}).get("allow_weak")):
             continue
@@ -804,6 +806,22 @@ def auto_submit(ready, cfg):
                     "detail": f"BRAIN's check at submission: {'; '.join(failed)}"}])
                 log(f"AUTO-SUBMIT {aid}: off the ready list; the next {kind} alpha takes its place")
             continue
+        # Middle path (user, 2026-12-01; BRAIN help: "retain at least 70% of their Sharpe in the sub-universe"):
+        # BRAIN's LOW_SUB_UNIVERSE_SHARPE value is the sub-universe Sharpe; its own cutoff is lower than 70%.
+        vr = strict_value(cfg)
+        sub = next((c for c in checks if c["name"] == "LOW_SUB_UNIVERSE_SHARPE"), None)
+        if kind != "SUPER" and vr and vr.get("min_sub_universe_ratio") and sub and sub.get("value") not in (None, ""):
+            from learner import num
+            full = abs(num(r.get("sharpe")))
+            if full > 0 and abs(num(sub["value"])) < vr["min_sub_universe_ratio"] * full:
+                why = (f"sub-universe Sharpe {sub['value']} keeps {abs(num(sub['value'])) / full:.0%} of {full}, "
+                       f"under {vr['min_sub_universe_ratio']:.0%} (value factor)")
+                append_csv(CHECKS, CHECK_COLUMNS, [{
+                    "alpha_id": aid, "checked_at": datetime.now().isoformat(timespec="seconds"), "verdict": "FAIL",
+                    "failed": "SUB_UNIVERSE_70", "self_corr": r.get("self_corr", ""), "corr_with": "",
+                    "yearly_sharpe": "", "detail": why}])
+                log(f"AUTO-SUBMIT {aid}: not submitted, {why}; off the ready list")
+                continue
         try:
             alpha = brain().submit(aid)
         except BrainError as e:
@@ -1072,8 +1090,11 @@ def write_reports(cfg):
     weak_ok = pyramid_push_ids(ready, cfg) if (cfg.get("pyramid_push") or {}).get("allow_weak") else {}
     weak = {r["alpha_id"] for r in ready if value_tier(r, cfg) == "WEAK" and alpha_kind(r, know.checks) != "POWER_POOL"
             and r["alpha_id"] not in weak_ok}
-    ready = submission_order([r for r in ready if r["alpha_id"] not in weak], cfg, know.checks)
+    blocked = {r["alpha_id"]: why for r in ready if (why := value_block(r, cfg))}
+    ready = submission_order([r for r in ready if r["alpha_id"] not in weak and r["alpha_id"] not in blocked],
+                             cfg, know.checks)
     backups.update({a: (0.0, "margin too low to be worth a slot") for a in weak})
+    backups.update({a: (0.0, why) for a, why in blocked.items()})
     # Consultant quota (BRAIN docs, "BRAIN Genius"): 4 Alphas and 1 SuperAlpha per day. Show only as many
     # regular alphas as can still be submitted today; the rest stay verified and appear tomorrow.
     # Regular and Power Pool alphas share BRAIN's limit of 4 a day (REGULAR_SUBMISSION, 2026-10-21: 4 Power Pool
@@ -1373,6 +1394,28 @@ def value_tier(r, cfg, prod=None):
     if bps is not None and bps >= vr.get("top_margin_bps", 15) and pc is not None and pc < vr.get("top_prod_corr", 0.7):
         return "TOP"
     return "CLOSE"
+
+
+def strict_value(cfg):
+    """Middle path (user, 2026-12-01: 30 days, then a review): BRAIN's value-factor rules are hard limits."""
+    vr = cfg.get("value_rank") or {}
+    return vr if vr.get("strict_until", "") >= brain_today() else None
+
+
+def value_block(r, cfg):
+    """Why a regular or Power Pool alpha may not be submitted under the middle path, or None.
+    BRAIN help, "How can you earn more Quarterly Payment?": turnover under 30%, margin over 4 bps."""
+    from learner import num
+    vr = strict_value(cfg)
+    if not vr or r.get("super"):
+        return None
+    to = r.get("turnover")
+    if to not in (None, "") and num(to) > vr.get("hard_max_turnover", 1.0):
+        return f"turnover {num(to):.0%} over {vr['hard_max_turnover']:.0%} (value factor)"
+    m = r.get("margin")
+    if m not in (None, "") and num(m) * 10000 < vr.get("hard_min_margin_bps", 0):
+        return f"margin {num(m) * 10000:.1f} bps under {vr['hard_min_margin_bps']} (value factor)"
+    return None
 
 
 def amer_low_ids():
