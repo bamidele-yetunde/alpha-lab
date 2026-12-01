@@ -9,6 +9,7 @@ on:
   schedule:
     - cron: "17 7 * * *"   # 08:17 Lagos (off the hour: GitHub skips more on-the-hour runs)
     - cron: "47 13 * * *"  # 14:47 Lagos
+    - cron: "25 15 * * *"  # TEST 2026-12-01 only, remove after
   workflow_dispatch: {}
 
 concurrency:
