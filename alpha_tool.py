@@ -73,6 +73,24 @@ _brain = None
 # no cycle finished for 10 hours (slow BRAIN checks, 7 new regions downloading).
 _deadline = None
 _last_verify = 0.0
+# User, 2026-12-02 ("let's work against wasted effort"): time spent simulating new ideas versus everything else in
+# this 40-minute chunk. On Dec 2 08:36-10:58 only about 14 minutes of 140 went to new simulations.
+_chunk_start = None
+_research_seconds = 0.0
+
+
+def research_share():
+    """Share of this chunk spent simulating (None in the first 10 minutes: too early to judge)."""
+    import time
+    if _chunk_start is None or time.time() - _chunk_start < 600:
+        return None
+    return _research_seconds / max(time.time() - _chunk_start, 1)
+
+
+def research_starved(cfg):
+    """True when simulations got less than `research_min_share` (60%) of this chunk so far."""
+    share = research_share()
+    return share is not None and share < cfg.get("research_min_share", 0.6)
 _book = None
 _log_lock = threading.Lock()
 
@@ -2060,6 +2078,17 @@ def past_deadline():
 
 
 def simulate_jobs(jobs, cfg, cycle):
+    """Timed for `research_share` (user, 2026-12-02)."""
+    import time
+    global _research_seconds
+    t0 = time.time()
+    try:
+        return _simulate_jobs(jobs, cfg, cycle)
+    finally:
+        _research_seconds += time.time() - t0
+
+
+def _simulate_jobs(jobs, cfg, cycle):
     """Simulate jobs concurrently, appending each result to results.csv as soon as it finishes."""
     from brain import BrainBusy, BrainError, BrainLoginBlocked
     from learner import type_ok
@@ -2144,6 +2173,11 @@ def run_cycle(cfg, dry_run=False):
     """One learning cycle. Returns False when there is nothing left to try."""
     rows = load_csv(RESULTS)
     cycle = max((int(r["cycle"] or 0) for r in rows), default=0) + 1
+    starved = not dry_run and research_starved(cfg)
+    if starved:
+        log(f"TIME: simulations had {research_share():.0%} of this chunk (under "
+            f"{cfg.get('research_min_share', 0.6):.0%}): this cycle skips production correlation, old re-simulations, "
+            "novelty and the pending re-check" + ("" if submitted_today()["SUPER"] == 0 else ", and the SuperAlpha round"))
     if not dry_run:
         sync_submitted()
         requeue_once(cfg)
@@ -2155,19 +2189,22 @@ def run_cycle(cfg, dry_run=False):
         except Exception as e:  # never let it stop a cycle
             log(f"OSMOSIS: skipped this round ({str(e)[:120]})")
         import time
-        if time.time() - _last_verify > 10 * 60:  # the chunk start (watch_once) has just verified
+        if time.time() - _last_verify > 10 * 60 and not starved:  # the chunk start (watch_once) has just verified
             verify_pending(cfg)
-        update_novelty(cfg)
+        if not starved:
+            update_novelty(cfg)
         from brain import BrainLoginBlocked
         try:
-            update_prod_corr(cfg)
+            if not starved:
+                update_prod_corr(cfg)
         except BrainLoginBlocked:
             raise
         except Exception as e:  # a learning aid: never let it stop a cycle
             log(f"PROD CORR: skipped this round ({str(e)[:120]})")
         # SuperAlphas first: they are the main target and carry more weight than regular alphas.
         try:
-            run_super_round(cfg)
+            if not (starved and submitted_today()["SUPER"] > 0):  # today's SuperAlpha still comes first
+                run_super_round(cfg)
         except BrainLoginBlocked:
             raise
         except Exception as e:
@@ -2176,7 +2213,8 @@ def run_cycle(cfg, dry_run=False):
             import time
             time.sleep(600)
             return True
-        resimulate_old(cfg, cycle)
+        if not starved:
+            resimulate_old(cfg, cycle)
     templates = load_templates()
     if not dry_run:
         report_invalid_ideas(templates)
@@ -2540,6 +2578,57 @@ def safe_heartbeat(cfg):
         log(f"Session renewal check failed: {str(e)[:120]}")
 
 
+def daily_report(cfg):
+    """User, 2026-12-02 ("let's work against wasted effort"): one Telegram message each evening (from
+    `daily_report_hour`, 18:00 local; the GitHub day ends about 19:10) on how the day was spent, so a day without
+    research or without a regular / Power Pool is seen the same day, not a week later. Read from the bot's own
+    files only, no BRAIN requests."""
+    import re
+    from notify import esc, telegram
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    state = load_notified()
+    if now.hour < cfg.get("daily_report_hour", 18) or state.get("daily_report") == today:
+        return
+    lines = [l for l in ACTIVITY_LOG.read_text(encoding="utf-8", errors="replace").splitlines() if l.startswith(today)]
+    done = [re.search(r"Cycle \d+ done: (\d+)/(\d+)", l) for l in lines]
+    done = [m for m in done if m]
+    sims = sum(int(m.group(2)) for m in done)
+    passes = sum(int(m.group(1)) for m in done)
+    shares = [int(m.group(1)) for l in lines if (m := re.search(r"TIME: simulations had (\d+)% of this chunk$", l))]
+    refused = sum(1 for l in lines if "AUTO-SUBMIT" in l and "not submitted" in l)
+    used = submitted_today()
+    ready = load_csv(READY)
+    kinds = Counter((r.get("type") or "REGULAR").upper() for r in ready)
+    mark = lambda n: "✅" if n else "❌"
+    msg = [f"🗓 Daily report ({esc(now.strftime('%d %b'))})",
+           f"Research: {len(done)} cycles, {sims} ideas tested, {passes} verified passes"
+           + (f"; simulating took {round(sum(shares) / len(shares))}% of the time" if shares else ""),
+           f"Submitted: {mark(used['SUPER'])} SuperAlpha {used['SUPER']}  {mark(used['POWER_POOL'])} Power Pool "
+           f"{used['POWER_POOL']}  {mark(used['REGULAR'])} regular {used['REGULAR']}",
+           f"Waiting to submit: {kinds.get('REGULAR', 0)} regular, {kinds.get('POWER_POOL', 0)} Power Pool, "
+           f"{kinds.get('SUPER', 0)} SuperAlpha"]
+    warn = []
+    if len(done) < cfg.get("daily_min_cycles", 10):
+        warn.append(f"only {len(done)} research cycles (expected {cfg.get('daily_min_cycles', 10)}+)")
+    if shares and sum(shares) / len(shares) < 100 * cfg.get("research_min_share", 0.6):
+        warn.append("less than 60% of the time went to testing ideas")
+    if refused >= 3:
+        warn.append(f"BRAIN refused {refused} submission attempts (time spent on alphas it won't take)")
+    if not used["REGULAR"] and not kinds.get("REGULAR"):
+        warn.append("no regular alpha passed today")
+    if not used["POWER_POOL"] and not kinds.get("POWER_POOL"):
+        theme = theme_region(cfg)
+        warn.append("no Power Pool alpha ready" + (f" (BRAIN takes only {theme} theme alphas until "
+                                                   f"{(cfg.get('power_pool_theme') or {}).get('until')})" if theme else ""))
+    if warn:
+        msg.append("⚠️ " + esc("; ".join(warn)))
+    if telegram(chr(10).join(msg)):
+        state["daily_report"] = today
+        save_notified(state)
+        log(f"DAILY REPORT sent: {len(done)} cycles, {sims} ideas, {passes} passes, submitted {used}")
+
+
 def weekly_report(cfg):
     """User, 2026-11-22: every Monday (from 08:00 local), one Telegram message on the way to Master: signals and
     pyramids against the targets, cells one alpha short, the week's submissions, the Power Pool theme, and pay.
@@ -2636,6 +2725,10 @@ def watch_once(cfg):
     except Exception as e:
         log(f"WEEKLY REPORT failed, will try again: {str(e)[:120]}")
     try:
+        daily_report(cfg)
+    except Exception as e:
+        log(f"DAILY REPORT failed, will try again: {str(e)[:120]}")
+    try:
         sync_submitted()
         # Drop what you just submitted, and re-test every ready alpha against all your submissions
         # with the exact PnL check (seconds, no slow BRAIN re-check needed).
@@ -2663,6 +2756,8 @@ def cmd_run_for(args):
     import time
     end = time.time() + args.minutes * 60
     from brain import BrainLoginBlocked
+    global _chunk_start
+    _chunk_start = time.time()
     log(f"RUN: GitHub run started ({args.minutes} min)")
     try:
         brain()  # log in (or reuse the saved session) first: if BRAIN blocks it, stop cleanly
@@ -2671,6 +2766,7 @@ def cmd_run_for(args):
         discover_datasets(load_config())
         requeue_once(load_config())  # before the first verification, so re-queued alphas are checked first
         watch_once(load_config())
+        last_watch = time.time()
         global _deadline
         # Batches start until 5 min past the planned end; running ones finish well inside the 70-min cap.
         _deadline = end + 5 * 60
@@ -2682,7 +2778,10 @@ def cmd_run_for(args):
                 log("LOGIN: BRAIN renewed the session without a new face ID (sessions can be chained)")
                 _brain.renewed_silently = False
             (run_sweep_cycle if cfg.get("mode") == "sweep" else run_cycle)(cfg)
-            watch_once(cfg)
+            if not research_starved(cfg) or time.time() - last_watch > 30 * 60:
+                watch_once(cfg)
+                last_watch = time.time()
+        log(f"TIME: simulations had {(research_share() or 0):.0%} of this chunk")
     except BrainLoginBlocked as e:
         login_blocked(e)
         # 76: only waiting for your face ID (the login already waited 50 min): look again straight away.
