@@ -2001,12 +2001,29 @@ def verify_and_record(alpha_ids, cfg, sync_each=False, deadline=None, local_only
     return results
 
 
+def worth_checking(row, cfg):
+    """User, 2026-12-02 (wasted effort): while a Power Pool theme runs, an in-sample pass outside the theme region
+    that is under the regular bar can only become an off-theme Power Pool alpha, which BRAIN refuses
+    (PURE_POWER_POOL_THEME). Its description and slow BRAIN check (1-6 minutes each, one after every such
+    simulation on Dec 2) are skipped until the theme ends."""
+    from learner import num
+    theme = theme_region(cfg)
+    if not theme:
+        return True
+    region = json.loads(row.get("settings") or "{}").get("region", "USA")
+    if region == theme:
+        return True
+    return (abs(num(row.get("sharpe"))) >= cfg.get("consultant_min_sharpe", 1.58)
+            and abs(num(row.get("fitness"))) >= 1.0)
+
+
 def verify_pending(cfg, sync_each=False):
     """Verify every in-sample pass that has not been verified yet."""
     from learner import num
     know = knowledge(cfg)
     pending = list(dict.fromkeys(r["alpha_id"] for r in know.sims  # an ID can appear in several rows
-                                 if r["passed"] == "Pending" and r["alpha_id"] not in know.submitted))
+                                 if r["passed"] == "Pending" and r["alpha_id"] not in know.submitted
+                                 and worth_checking(r, cfg)))
     # Back off on alphas whose BRAIN check keeps erroring: 30 min after the first failed check,
     # doubling up to 8 h. On 2026-10-07, 339 failed re-checks of 40 alphas took ~3 of 12 hours.
     streak, last_try = {}, {}
@@ -2177,7 +2194,7 @@ def _simulate_jobs(jobs, cfg, cycle):
                     status += f"  [{row['failed_checks']}]"
             fix = f" (repair: {row['repair']})" if row["repair"] else ""
             log(f"  [{i}/{len(jobs)}] {status}  {row['expression']} {row['settings']}{fix}")
-            if row.get("passed") is True:
+            if row.get("passed") is True and worth_checking(row, cfg):
                 # Verify straight away so a genuine pass reaches READY_TO_SUBMIT.csv within seconds.
                 verify_and_record([row["alpha_id"]], cfg)
 
