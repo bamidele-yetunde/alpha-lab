@@ -1,10 +1,13 @@
 name: alpha-factory
 
-# 12 hours a day only (user, 2026-11-30): 08:00-20:00 Lagos (07:00-19:00 UTC), in two runs of about
-# 6 hours. No run queues another: outside these hours nothing runs. Never make this 24/7 again: GitHub
-# disabled the first repository (alpha-factory) on 2026-11-24 for running around the clock.
-# No new work chunk starts after 18:10 UTC, so work ends by about 19:00 UTC (20:00 Lagos).
-# To stop everything: Actions tab -> alpha-factory -> "..." -> Disable workflow.
+# 12 hours a day only (user, 2026-11-30): 08:00-20:00 Lagos (07:00-19:00 UTC). Never make this 24/7 again:
+# GitHub disabled the first repository (alpha-factory) on 2026-11-24 for running around the clock.
+# Day plan (user, 2026-12-02: "the code should know when to start and when to end"): a run works up to 270 min
+# and starts no work chunk after 18:10 UTC, then starts the next run only if it is still before 18:00 Lagos
+# (17:00 UTC). One start in the morning fills the day; the chain always stops in the evening. Not after a
+# cancel, and not after a run that worked under 30 minutes. GitHub's own schedule has not fired on this account
+# since Nov 30, so the morning start comes from outside (cron-job.org) or by hand.
+# To stop everything: Actions tab -> alpha-factory -> "..." -> Disable workflow (or cancel the running run).
 on:
   schedule:
     - cron: "17 7 * * *"   # 08:17 Lagos (off the hour: GitHub skips more on-the-hour runs)
@@ -17,6 +20,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write   # start the next run of the day (daytime only)
 
 jobs:
   run:
@@ -82,7 +86,9 @@ jobs:
           # stays under the 350-min job limit). A chunk is 40 min, so work ends by about 19:00 UTC (20:00 Lagos).
           now=$(date -u +%s); stop_at=$(date -u -d "today 18:10" +%s)
           left=$(( stop_at - now )); [ $left -gt $((270*60)) ] && left=$((270*60))
-          if [ $left -le 0 ]; then echo "outside 08:00-20:00 Lagos: not working"; left=0; fi
+          start_ok=$(date -u -d "today 07:00" +%s)
+          if [ $now -lt $start_ok ]; then left=0; fi
+          if [ $left -le 0 ]; then echo "outside 08:00-20:00 Lagos: not working"; left=0; else date -u +%s > .work_started; fi
           end=$((SECONDS + left))
           while [ $SECONDS -lt $end ]; do
             # Hard cap per chunk: even if something hangs, progress is still saved and the loop goes on.
@@ -143,3 +149,12 @@ jobs:
         if: failure()
         run: |
           python -c "from notify import telegram; telegram('❌ Alpha bot: a GitHub run failed (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). If no heartbeat arrives within 2 hours, the bot has stopped.')" || true
+
+      - name: Start the next run of the day (only before 18:00 Lagos)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f .work_started ] || { echo "did not work: no next run"; exit 0; }
+          if [ $(( $(date -u +%s) - $(cat .work_started) )) -lt 1800 ]; then echo "worked under 30 min: no next run"; exit 0; fi
+          if [ $(date -u +%H) -lt 17 ]; then gh workflow run alpha-factory.yml -R ${{ github.repository }} --ref main && echo "next run started"; else echo "evening: the day's chain ends here"; fi
