@@ -21,6 +21,7 @@ CHECK_HELP = {
     "LOW_TURNOVER": "Barely trades (slow data). Lower decay or use shorter windows.",
     "CONCENTRATED_WEIGHT": "Too much money in a few stocks. Lower truncation, wrap in rank(), backfill gaps.",
     "LOW_SUB_UNIVERSE_SHARPE": "Only works in small stocks. Neutralize by subindustry/industry or rank().",
+    "LOW_ASI_JPN_SHARPE": "Asia alpha too weak on Japanese stocks (BRAIN needs Sharpe 1 there). Try country neutralization or data that works in Japan.",
     "SELF_CORRELATION": "Too similar to an alpha you already submitted. Use a different field or idea.",
     "PROD_CORRELATION": "Too similar to alphas already on the platform. Use a less popular field or idea.",
     "NOT_ROBUST": "Profit comes from only some years (losing years / weak recent year). Likely to fail out-of-sample.",
@@ -43,6 +44,10 @@ REPAIRS = {
     "LOW_TURNOVER": ["decay_down"],
     "CONCENTRATED_WEIGHT": ["decay_up5", "decay_up15", "trunc_05", "rank"],  # decay spreads holdings over more stocks
     "LOW_SUB_UNIVERSE_SHARPE": ["neut_subindustry", "neut_industry", "rank"],
+    # User, 2026-12-02 ("repair all Power Pool"): ASI alphas need Sharpe 1 on Japanese stocks alone. 127 of 152
+    # ASI alphas with Sharpe >= 1.2 failed only that, some at 0.84-0.93. Country-neutral settings balance the
+    # bet inside each country; a faster or slower version can lift the Japan part.
+    "LOW_ASI_JPN_SHARPE": ["neut_country", "neut_market", "decay_down", "neut_industry", "decay_up5"],
 }
 
 # Fixes for alphas that pass everything except self-correlation (or robustness): change what the
@@ -937,6 +942,41 @@ class Knowledge:
                              "parent": r["alpha_id"], "depth": int(r["depth"] or 0) + 1})
         return jobs
 
+    def plan_japan_repairs(self, seen, budget):
+        """User, 2026-12-02 ("repair all Power Pool"): during the ASI Power Pool theme (`japan_learn.until`), ASI
+        alphas that fail BRAIN's Japan check get their own repair slots, closest to Japan Sharpe 1 first. 227 of
+        261 such alphas with Sharpe >= 1 had never been repaired: other regions' repairs filled every slot."""
+        import re as _re
+        jl = self.cfg.get("japan_learn") or {}
+        if budget <= 0 or jl.get("until", "") < datetime.now().strftime("%Y-%m-%d"):
+            return []
+        def japan(r):
+            m = _re.search(r"LOW_ASI_JPN_SHARPE value=(-?[0-9.]+)", r.get("check_details") or "")
+            return float(m.group(1)) if m else -9.0
+        cands = [r for r in self.sims if r["passed"] == "False" and "LOW_ASI_JPN_SHARPE" in r["failed_checks"]
+                 and num(r["sharpe"]) >= self.cfg["repair_min_sharpe"] and not self.children[r["alpha_id"]]
+                 and int(r["depth"] or 0) < self.cfg["max_repair_depth"] + 1 and not self.crowded(r)
+                 and not self.burned(r["expression"])]
+        cands.sort(key=japan, reverse=True)
+        base, jobs = self.cfg["settings"], []
+        for r in cands:
+            overrides = json.loads(r["settings"] or "{}")
+            for kind in REPAIRS["LOW_ASI_JPN_SHARPE"]:
+                if len(jobs) >= budget:
+                    return jobs
+                result = apply_repair(kind, r["expression"], overrides, base)
+                if not result:
+                    continue
+                expr, settings = result
+                key = (expr, json.dumps(settings, sort_keys=True))
+                if key in seen:
+                    continue
+                seen.add(key)
+                jobs.append({**{k: r[k] for k in ("template", "field", "dataset", "window", "group")},
+                             "expression": expr, "settings": settings, "repair": kind,
+                             "parent": r["alpha_id"], "depth": int(r["depth"] or 0) + 1})
+        return jobs
+
     def plan_repairs(self, done, budget, fields=(), focus=None):
         """focus: in sweep mode, only repair this set of alpha ids (one idea's versions), with a
         lower Sharpe threshold and deeper limit, and no combinations."""
@@ -951,6 +991,7 @@ class Knowledge:
         jobs = [] if focus else self.plan_unique_repairs(seen, min(budget, cfg.get("unique_repairs_per_cycle", 15)))
         if focus is None:
             jobs += self.plan_slowdowns(seen, min(budget - len(jobs), cfg.get("slowdowns_per_cycle", 8)))
+            jobs += self.plan_japan_repairs(seen, min(budget - len(jobs), cfg.get("japan_repairs_per_cycle", 8)))
         jobs += self.plan_corr_repairs(seen, budget - len(jobs), fields_by_dataset, focus)
         if focus is None:
             jobs += self.plan_combos(seen, min(budget - len(jobs), cfg.get("combos_per_cycle", 12)))

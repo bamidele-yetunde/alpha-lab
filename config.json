@@ -105,10 +105,10 @@
   "crowded_prod_corr": 0.85,
   "max_template_share": 0.15,
   "region_share": {
-    "USA": 0.15,
-    "EUR": 0.11,
+    "USA": 0.1,
+    "EUR": 0.06,
     "GLB": 0.08,
-    "ASI": 0.25,
+    "ASI": 0.35,
     "CHN": 0.06,
     "KOR": 0.03,
     "TWN": 0.06,
@@ -600,5 +600,13 @@
       "fundamental17@IND"
     ],
     "worn_weight": 0.25
+  },
+  "japan_learn": {
+    "until": "2026-12-20",
+    "min_sims": 5,
+    "good": 0.5,
+    "boost": 3.0,
+    "bad": 0.0,
+    "cut": 0.3
   }
 }

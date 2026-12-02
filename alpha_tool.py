@@ -1380,6 +1380,26 @@ def pyramid_boosts(cfg):
         for ds in theme.get("datasets", []):
             key = f"{ds}@{theme['region']}"
             out[key] = out.get(key, 1.0) * theme.get("dataset_boost", 1.5)
+    # User, 2026-12-02 ("repair all Power Pool"): during the ASI theme BRAIN takes only ASI Power Pool alphas,
+    # and 92% of ASI simulations fail LOW_ASI_JPN_SHARPE (Sharpe on Japanese stocks under 1). `japan_learn`:
+    # each ASI dataset's average Japan Sharpe so far (from BRAIN's check details) sets its weight: at least
+    # `good` x `boost`, at most `bad` x `cut`. Datasets with fewer than `min_sims` results are left as they are.
+    jl = cfg.get("japan_learn") or {}
+    if jl.get("until", "") >= brain_today():
+        import re as _re
+        vals = {}
+        for r in load_csv(RESULTS):
+            m = _re.search(r"LOW_ASI_JPN_SHARPE value=(-?[0-9.]+)", r.get("check_details") or "")
+            if m and r["dataset"].endswith("@ASI"):
+                vals.setdefault(r["dataset"], []).append(float(m.group(1)))
+        for key, v in vals.items():
+            if len(v) < jl.get("min_sims", 5):
+                continue
+            avg = sum(v) / len(v)
+            if avg >= jl.get("good", 0.5):
+                out[key] = out.get(key, 1.0) * jl.get("boost", 3.0)
+            elif avg <= jl.get("bad", 0.0):
+                out[key] = out.get(key, 1.0) * jl.get("cut", 0.3)
     # User, 2026-12-02 ("why am I not getting regular alphas"): 210 of 329 India passes failed SELF_CORRELATION,
     # because every India regular came from analyst44, model30, model38 and fundamental17, while 52 India datasets
     # were never simulated. `fresh_data`: never-simulated datasets in `regions` weigh `untried_boost` more, and
