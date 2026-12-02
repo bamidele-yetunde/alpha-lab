@@ -1362,6 +1362,20 @@ def pyramid_boosts(cfg):
         for ds in theme.get("datasets", []):
             key = f"{ds}@{theme['region']}"
             out[key] = out.get(key, 1.0) * theme.get("dataset_boost", 1.5)
+    # User, 2026-12-02 ("why am I not getting regular alphas"): 210 of 329 India passes failed SELF_CORRELATION,
+    # because every India regular came from analyst44, model30, model38 and fundamental17, while 52 India datasets
+    # were never simulated. `fresh_data`: never-simulated datasets in `regions` weigh `untried_boost` more, and
+    # the worn-out ones in `worn` weigh `worn_weight`.
+    fresh = cfg.get("fresh_data") or {}
+    if fresh.get("until", "") >= brain_today():
+        regions = set(fresh.get("regions", []))
+        tried = {r["dataset"] for r in load_csv(RESULTS)}
+        for ds, region in {(r["dataset"], r.get("region") or "USA") for r in load_csv(FIELDS)}:
+            key = ds if region == "USA" else f"{ds}@{region}"
+            if region in regions and key not in tried and ds not in tried:
+                out[key] = out.get(key, 1.0) * fresh.get("untried_boost", 1.0)
+        for key in fresh.get("worn", []):
+            out[key] = out.get(key, 1.0) * fresh.get("worn_weight", 1.0)
     return out
 
 

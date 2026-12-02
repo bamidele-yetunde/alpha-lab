@@ -586,5 +586,19 @@
     "until": "2026-12-31",
     "target_boost": 3.0
   },
-  "slowdowns_per_cycle": 8
+  "slowdowns_per_cycle": 8,
+  "fresh_data": {
+    "until": "2026-12-31",
+    "regions": [
+      "IND"
+    ],
+    "untried_boost": 4.0,
+    "worn": [
+      "analyst44@IND",
+      "model30@IND",
+      "model38@IND",
+      "fundamental17@IND"
+    ],
+    "worn_weight": 0.25
+  }
 }
