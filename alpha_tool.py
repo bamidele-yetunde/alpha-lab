@@ -1084,13 +1084,28 @@ def write_reports(cfg):
     know.write_insights(INSIGHTS)
     before = {r["alpha_id"] for r in load_csv(READY)}
     supers = super_candidates()
-    ready, backups, failing = build_basket(supers + know.shortlist(200, all_passes=True), cfg)
+    pool = know.shortlist(200, all_passes=True)
+    theme = theme_region(cfg)
+    if theme:  # see below: off-theme Power Pool alphas can't be submitted; don't spend basket time on them
+        regions = {r["alpha_id"]: json.loads(r["settings"] or "{}").get("region", "USA") for r in load_csv(RESULTS)}
+        pool = [r for r in pool if not (alpha_kind(r, know.checks) == "POWER_POOL"
+                                        and regions.get(r["alpha_id"], "USA") != theme)]
+    ready, backups, failing = build_basket(supers + pool, cfg)
     # User, 2026-11-10: the Power Pool slot is used every day, so weak Power Pool alphas stay on the list; they sort
     # last (submission_order: tier first, prize theme next), and AMER-low ones don't count as the theme's.
     weak_ok = pyramid_push_ids(ready, cfg) if (cfg.get("pyramid_push") or {}).get("allow_weak") else {}
     weak = {r["alpha_id"] for r in ready if value_tier(r, cfg) == "WEAK" and alpha_kind(r, know.checks) != "POWER_POOL"
             and r["alpha_id"] not in weak_ok}
     blocked = {r["alpha_id"]: why for r in ready if (why := value_block(r, cfg))}
+    # User, 2026-12-02 ("why am I not getting regular alpha"): during a prize theme BRAIN takes only pure theme
+    # Power Pool alphas (PURE_POWER_POOL_THEME). 59 non-ASI Power Pool alphas were checked and refused one by
+    # one from Nov 29, minutes each, and left the bot 2-4 research cycles a day. Other regions' Power Pool
+    # alphas now stay off the list until the theme ends.
+    if theme:
+        for r in ready:
+            if (alpha_kind(r, know.checks) == "POWER_POOL" and regions.get(r["alpha_id"], "USA") != theme
+                    and r["alpha_id"] not in blocked):
+                blocked[r["alpha_id"]] = f"Power Pool outside the {theme} theme (BRAIN: PURE_POWER_POOL_THEME)"
     ready = submission_order([r for r in ready if r["alpha_id"] not in weak and r["alpha_id"] not in blocked],
                              cfg, know.checks)
     backups.update({a: (0.0, "margin too low to be worth a slot") for a in weak})
