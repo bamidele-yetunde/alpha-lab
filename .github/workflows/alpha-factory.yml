@@ -13,6 +13,11 @@ on:
     - cron: "17 7 * * *"   # 08:17 Lagos (off the hour: GitHub skips more on-the-hour runs)
     - cron: "47 13 * * *"  # 14:47 Lagos
   workflow_dispatch: {}
+  # The morning start (user, 2026-12-02): a Claude cloud routine pushes a fresh commit to branch "kick" at
+  # 08:15 Lagos. Its GitHub access may push but may not dispatch workflows (403), and GitHub's own schedule
+  # doesn't fire on this account. The run always works from main (checkout ref: main below).
+  push:
+    branches: [kick]
 
 concurrency:
   group: alpha-factory
