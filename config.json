@@ -608,5 +608,10 @@
     "boost": 3.0,
     "bad": 0.0,
     "cut": 0.3
-  }
+  },
+  "daily_guarantee": {
+    "enabled": true,
+    "after_hour_local": 16
+  },
+  "regular_repairs_per_cycle": 8
 }

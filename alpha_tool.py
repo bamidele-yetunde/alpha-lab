@@ -758,10 +758,11 @@ def auto_submit(ready, cfg):
         if kind == "POWER_POOL" and not power_pool_window(cfg):
             continue
         tier = value_tier(r, cfg, prod_now)
-        if kind != "SUPER" and value_block(r, cfg):
+        if kind != "SUPER" and value_block(r, cfg, kind):
             continue  # middle path (user, 2026-12-01)
         # User, 2026-11-10: the Power Pool slot is used regardless; 2026-11-22: so are pyramid builders (Master push)
-        if tier == "WEAK" and kind != "POWER_POOL" and not (pyr and (cfg.get("pyramid_push") or {}).get("allow_weak")):
+        if (tier == "WEAK" and kind != "POWER_POOL" and not (pyr and (cfg.get("pyramid_push") or {}).get("allow_weak"))
+                and not guarantee_due(cfg, kind)):
             continue
         if tier in ("CLOSE", "WEAK") and not evening:
             continue  # a TOP alpha may still turn up today; this one takes the slot in the evening if not
@@ -828,7 +829,8 @@ def auto_submit(ready, cfg):
         # BRAIN's LOW_SUB_UNIVERSE_SHARPE value is the sub-universe Sharpe; its own cutoff is lower than 70%.
         vr = strict_value(cfg)
         sub = next((c for c in checks if c["name"] == "LOW_SUB_UNIVERSE_SHARPE"), None)
-        if kind != "SUPER" and vr and vr.get("min_sub_universe_ratio") and sub and sub.get("value") not in (None, ""):
+        if (kind != "SUPER" and vr and vr.get("min_sub_universe_ratio") and sub and sub.get("value") not in (None, "")
+                and not guarantee_due(cfg, kind)):
             from learner import num
             full = abs(num(r.get("sharpe")))
             if full > 0 and abs(num(sub["value"])) < vr["min_sub_universe_ratio"] * full:
@@ -1112,9 +1114,10 @@ def write_reports(cfg):
     # User, 2026-11-10: the Power Pool slot is used every day, so weak Power Pool alphas stay on the list; they sort
     # last (submission_order: tier first, prize theme next), and AMER-low ones don't count as the theme's.
     weak_ok = pyramid_push_ids(ready, cfg) if (cfg.get("pyramid_push") or {}).get("allow_weak") else {}
+    reg_due = guarantee_due(cfg, "REGULAR")
     weak = {r["alpha_id"] for r in ready if value_tier(r, cfg) == "WEAK" and alpha_kind(r, know.checks) != "POWER_POOL"
-            and r["alpha_id"] not in weak_ok}
-    blocked = {r["alpha_id"]: why for r in ready if (why := value_block(r, cfg))}
+            and r["alpha_id"] not in weak_ok and not reg_due}
+    blocked = {r["alpha_id"]: why for r in ready if (why := value_block(r, cfg, alpha_kind(r, know.checks)))}
     # User, 2026-12-02 ("why am I not getting regular alpha"): during a prize theme BRAIN takes only pure theme
     # Power Pool alphas (PURE_POWER_POOL_THEME). 59 non-ASI Power Pool alphas were checked and refused one by
     # one from Nov 29, minutes each, and left the bot 2-4 research cycles a day. Other regions' Power Pool
@@ -1469,12 +1472,26 @@ def strict_value(cfg):
     return vr if vr.get("strict_until", "") >= brain_today() else None
 
 
-def value_block(r, cfg):
+def guarantee_due(cfg, kind):
+    """User, 2026-12-03 ("enforce getting our Power Pool and regulars ... very important"): from
+    `daily_guarantee.after_hour_local` (16:00 Lagos), if no alpha of this kind went in on today's BRAIN day, our own
+    value-factor limits (middle path, weak margin, 70% sub-universe) stop blocking it, so the best one waiting is
+    submitted. BRAIN's own checks still decide; nothing bypasses them."""
+    g = cfg.get("daily_guarantee") or {}
+    if not g.get("enabled") or kind not in ("REGULAR", "POWER_POOL"):
+        return False
+    if datetime.now().hour < g.get("after_hour_local", 16):
+        return False
+    return submitted_today().get(kind, 0) == 0
+
+
+def value_block(r, cfg, kind=None):
     """Why a regular or Power Pool alpha may not be submitted under the middle path, or None.
-    BRAIN help, "How can you earn more Quarterly Payment?": turnover under 30%, margin over 4 bps."""
+    BRAIN help, "How can you earn more Quarterly Payment?": turnover under 30%, margin over 4 bps.
+    Lifted for `kind` by the daily guarantee (`guarantee_due`)."""
     from learner import num
     vr = strict_value(cfg)
-    if not vr or r.get("super"):
+    if not vr or r.get("super") or (kind and guarantee_due(cfg, kind)):
         return None
     to = r.get("turnover")
     if to not in (None, "") and num(to) > vr.get("hard_max_turnover", 1.0):

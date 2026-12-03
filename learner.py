@@ -942,6 +942,44 @@ class Knowledge:
                              "parent": r["alpha_id"], "depth": int(r["depth"] or 0) + 1})
         return jobs
 
+    def plan_regular_repairs(self, seen, budget):
+        """User, 2026-12-03 ("enforce getting our Power Pool and regulars"): near misses of the regular bar get their
+        own repair slots, closest first: Sharpe 1.3+ and fitness 0.75+, turnover under the value cap, failing only
+        weak-score checks. On Dec 2, 24 of 28 such India alphas had never been repaired (other repairs filled the
+        slots). The Power Pool theme region is left to `plan_japan_repairs`."""
+        cfg = self.cfg
+        if budget <= 0:
+            return []
+        weak = {"LOW_SHARPE", "LOW_FITNESS", "LOW_SUB_UNIVERSE_SHARPE", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE", ""}
+        cap = (cfg.get("value_rank") or {}).get("hard_max_turnover", 1.0)
+        bar = cfg.get("consultant_min_sharpe", 1.58)
+        cands = [r for r in self.sims if r["passed"] == "False" and num(r["sharpe"]) >= 1.3 and num(r["fitness"]) >= 0.75
+                 and num(r["turnover"]) <= cap and set(r["failed_checks"].split(";")) <= weak
+                 and not self.children[r["alpha_id"]] and int(r["depth"] or 0) < cfg["max_repair_depth"] + 2
+                 and not self.crowded(r) and not self.burned(r["expression"])
+                 and json.loads(r["settings"] or "{}").get("region", "USA") != (cfg.get("power_pool_theme") or {}).get("region")]
+        # closest to the bar first: the smaller of the two shortfalls (Sharpe vs 1.58, fitness vs 1.0)
+        cands.sort(key=lambda r: max(bar - num(r["sharpe"]), 1.0 - num(r["fitness"])))
+        base, jobs = cfg["settings"], []
+        for r in cands:
+            overrides = json.loads(r["settings"] or "{}")
+            checks = [c for c in r["failed_checks"].split(";") if c]
+            for kind in self.rank_repairs(checks)[:4]:
+                if len(jobs) >= budget:
+                    return jobs
+                result = apply_repair(kind, r["expression"], overrides, base)
+                if not result:
+                    continue
+                expr, settings = result
+                key = (expr, json.dumps(settings, sort_keys=True))
+                if key in seen or skeleton(expr) in self.submitted_shapes:
+                    continue
+                seen.add(key)
+                jobs.append({**{k: r[k] for k in ("template", "field", "dataset", "window", "group")},
+                             "expression": expr, "settings": settings, "repair": kind,
+                             "parent": r["alpha_id"], "depth": int(r["depth"] or 0) + 1})
+        return jobs
+
     def plan_japan_repairs(self, seen, budget):
         """User, 2026-12-02 ("repair all Power Pool"): during the ASI Power Pool theme (`japan_learn.until`), ASI
         alphas that fail BRAIN's Japan check get their own repair slots, closest to Japan Sharpe 1 first. 227 of
@@ -992,6 +1030,7 @@ class Knowledge:
         if focus is None:
             jobs += self.plan_slowdowns(seen, min(budget - len(jobs), cfg.get("slowdowns_per_cycle", 8)))
             jobs += self.plan_japan_repairs(seen, min(budget - len(jobs), cfg.get("japan_repairs_per_cycle", 8)))
+            jobs += self.plan_regular_repairs(seen, min(budget - len(jobs), cfg.get("regular_repairs_per_cycle", 8)))
         jobs += self.plan_corr_repairs(seen, budget - len(jobs), fields_by_dataset, focus)
         if focus is None:
             jobs += self.plan_combos(seen, min(budget - len(jobs), cfg.get("combos_per_cycle", 12)))
