@@ -17,6 +17,16 @@ on:
     - cron: "41 7 * * *"   # 08:41 Lagos
     - cron: "7 8 * * *"    # 09:07 Lagos
     - cron: "37 8 * * *"   # 09:37 Lagos
+    # Early alarms (user, 2026-12-07): GitHub fires this account's timers 8-13 h late (Dec 4-6: the 08:17 alarm
+    # came at 17:00-18:30 Lagos), so alarms set earlier may land in the morning. One that fires 07:00-08:00 Lagos
+    # waits for 08:00; one that fires at night does nothing (outside 08:00-20:00) and ends at once. Watch for a week:
+    # keep the ones that land near 08:00, drop the rest.
+    - cron: "17 22 * * *"  # 23:17 Lagos the evening before
+    - cron: "47 23 * * *"  # 00:47 Lagos
+    - cron: "17 1 * * *"   # 02:17 Lagos
+    - cron: "47 2 * * *"   # 03:47 Lagos
+    - cron: "17 4 * * *"   # 05:17 Lagos
+    - cron: "7 6 * * *"    # 07:07 Lagos (waits for 08:00 if on time)
   workflow_dispatch: {}
   # The morning start (user, 2026-12-02): a Claude cloud routine pushes a fresh commit to branch "kick" at
   # 08:15 Lagos. Its GitHub access may push but may not dispatch workflows (403), and GitHub's own schedule
@@ -94,9 +104,17 @@ jobs:
           fast_fails=0
           # Start no chunk after 18:10 UTC (19:10 Lagos), and work at most 270 min (+ one chunk of at most 70 min + saves
           # stays under the 350-min job limit). A chunk is 40 min, so work ends by about 19:00 UTC (20:00 Lagos).
+          # Early alarm (user, 2026-12-07: "shift our time early so it falls where we wanted"): a run that GitHub
+          # fires between 07:00 and 08:00 Lagos waits, touching nothing on BRAIN, until 08:00 Lagos and then
+          # works. The wait comes out of the 270 min, so the job limit still holds.
+          start_ok=$(date -u -d "today 07:00" +%s); waited=0
+          now=$(date -u +%s)
+          if [ $now -ge $(date -u -d "today 06:00" +%s) ] && [ $now -lt $start_ok ]; then
+            waited=$(( start_ok - now )); echo "early start: waiting $((waited/60)) min for 08:00 Lagos"; sleep $waited
+          fi
           now=$(date -u +%s); stop_at=$(date -u -d "today 18:10" +%s)
-          left=$(( stop_at - now )); [ $left -gt $((270*60)) ] && left=$((270*60))
-          start_ok=$(date -u -d "today 07:00" +%s)
+          cap=$(( 270*60 - waited ))
+          left=$(( stop_at - now )); [ $left -gt $cap ] && left=$cap
           if [ $now -lt $start_ok ]; then left=0; fi
           if [ $left -le 0 ]; then echo "outside 08:00-20:00 Lagos: not working"; left=0; else date -u +%s > .work_started; fi
           end=$((SECONDS + left))
