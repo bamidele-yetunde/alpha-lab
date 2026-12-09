@@ -1,3 +1,4 @@
+import itertools
 """Learns from results.csv which ideas, settings and repairs lead to passing alphas.
 
 Everything is recomputed on every cycle from results.csv (simulations), checks.csv (BRAIN's
@@ -21,6 +22,8 @@ CHECK_HELP = {
     "LOW_TURNOVER": "Barely trades (slow data). Lower decay or use shorter windows.",
     "CONCENTRATED_WEIGHT": "Too much money in a few stocks. Lower truncation, wrap in rank(), backfill gaps.",
     "LOW_SUB_UNIVERSE_SHARPE": "Only works in small stocks. Neutralize by subindustry/industry or rank().",
+    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": "Fails on the larger, more liquid stocks. Make it size-neutral or rank() it.",
+    "LOW_ROBUST_UNIVERSE_RETURNS": "Returns vanish on the larger, more liquid stocks. Make it size-neutral or rank() it.",
     "LOW_ASI_JPN_SHARPE": "Asia alpha too weak on Japanese stocks (BRAIN needs Sharpe 1 there). Try country neutralization or data that works in Japan.",
     "SELF_CORRELATION": "Too similar to an alpha you already submitted. Use a different field or idea.",
     "PROD_CORRELATION": "Too similar to alphas already on the platform. Use a less popular field or idea.",
@@ -48,6 +51,11 @@ REPAIRS = {
     # ASI alphas with Sharpe >= 1.2 failed only that, some at 0.84-0.93. Country-neutral settings balance the
     # bet inside each country; a faster or slower version can lift the Japan part.
     "LOW_ASI_JPN_SHARPE": ["neut_country", "neut_market", "decay_down", "neut_industry", "decay_up5"],
+    # User, 2026-12-09 ("why am i not getting power pool"): on Dec 7-8, 348 of 418 ASI alphas failed BRAIN's
+    # robust-universe check (the alpha must also hold up on the larger, more liquid stocks), and it had no repair.
+    # Size-neutral and rank() stop the bet leaning on small stocks; market/country neutral balance it.
+    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": ["size_neutral", "rank", "neut_market", "neut_country", "decay_up5"],
+    "LOW_ROBUST_UNIVERSE_RETURNS": ["size_neutral", "rank", "neut_market", "neut_country", "decay_up5"],
 }
 
 # Fixes for alphas that pass everything except self-correlation (or robustness): change what the
@@ -989,17 +997,31 @@ class Knowledge:
         if budget <= 0 or jl.get("until", "") < datetime.now().strftime("%Y-%m-%d"):
             return []
         def japan(r):
+            if "LOW_ASI_JPN_SHARPE" not in r["failed_checks"]:
+                return 1.0  # Japan already fine: only the robust-universe check is left, so one fix away
             m = _re.search(r"LOW_ASI_JPN_SHARPE value=(-?[0-9.]+)", r.get("check_details") or "")
             return float(m.group(1)) if m else -9.0
-        cands = [r for r in self.sims if r["passed"] == "False" and "LOW_ASI_JPN_SHARPE" in r["failed_checks"]
+        robust = ("LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO", "LOW_ROBUST_UNIVERSE_RETURNS")
+        cands = [r for r in self.sims if r["passed"] == "False"
+                 and ("LOW_ASI_JPN_SHARPE" in r["failed_checks"]
+                      or (any(c in r["failed_checks"] for c in robust) and '"ASI"' in (r["settings"] or "")))
                  and num(r["sharpe"]) >= self.cfg["repair_min_sharpe"] and not self.children[r["alpha_id"]]
                  and int(r["depth"] or 0) < self.cfg["max_repair_depth"] + 1 and not self.crowded(r)
                  and not self.burned(r["expression"])]
         cands.sort(key=japan, reverse=True)
+        # Share the slots: alternate Japan-failing alphas with those failing only the robust-universe check.
+        jp = [r for r in cands if "LOW_ASI_JPN_SHARPE" in r["failed_checks"]]
+        ro = [r for r in cands if "LOW_ASI_JPN_SHARPE" not in r["failed_checks"]]
+        cands = [r for pair in itertools.zip_longest(jp, ro) for r in pair if r is not None]
         base, jobs = self.cfg["settings"], []
         for r in cands:
             overrides = json.loads(r["settings"] or "{}")
-            for kind in REPAIRS["LOW_ASI_JPN_SHARPE"]:
+            kinds = REPAIRS["LOW_ASI_JPN_SHARPE"] if "LOW_ASI_JPN_SHARPE" in r["failed_checks"] else []
+            if any(c in r["failed_checks"] for c in robust):  # both failing: alternate the two fixes
+                rk = REPAIRS["LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO"]
+                kinds = [k for pair in zip(rk, kinds or rk) for k in pair] if kinds else rk
+                kinds = list(dict.fromkeys(kinds))
+            for kind in kinds:
                 if len(jobs) >= budget:
                     return jobs
                 result = apply_repair(kind, r["expression"], overrides, base)
