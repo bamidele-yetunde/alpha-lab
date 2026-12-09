@@ -613,5 +613,6 @@
     "enabled": true,
     "after_hour_local": 16
   },
-  "regular_repairs_per_cycle": 8
+  "regular_repairs_per_cycle": 8,
+  "japan_repairs_per_cycle": 12
 }
