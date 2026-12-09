@@ -1499,6 +1499,35 @@ def value_block(r, cfg, kind=None):
     m = r.get("margin")
     if m not in (None, "") and num(m) * 10000 < vr.get("hard_min_margin_bps", 0):
         return f"margin {num(m) * 10000:.1f} bps under {vr['hard_min_margin_bps']} (value factor)"
+    weak = recent_years_weak(r.get("alpha_id", ""), vr.get("recent_min_ratio", 0.5))
+    if weak:
+        return weak
+    return None
+
+
+_yearly_cache = {}
+
+
+def recent_years_weak(alpha_id, ratio):
+    """Holdout-style test (user, 2026-12-09, learned from alpha-harness: keep an alpha only if it still works on
+    the years it was not tuned on). With BRAIN's yearly Sharpe list (oldest first), the last 2 years must average
+    above 0 and at least `ratio` x the earlier years. An alpha that only worked long ago tends to fade after
+    submission, which drags the value factor down."""
+    if not alpha_id or not ratio:
+        return None
+    if alpha_id not in _yearly_cache:  # new checks arrive during a chunk: re-read when one is missing
+        for c in load_csv(CHECKS):
+            if c.get("yearly_sharpe"):
+                _yearly_cache[c["alpha_id"]] = c["yearly_sharpe"]
+    try:
+        ys = [float(x) for x in json.loads(_yearly_cache.get(alpha_id) or "[]") if x is not None]
+    except (ValueError, TypeError):
+        return None
+    if len(ys) < 5:
+        return None
+    recent, early = sum(ys[-2:]) / 2, sum(ys[:-2]) / len(ys[:-2])
+    if recent <= 0 or (early > 0 and recent < ratio * early):
+        return f"recent 2 years Sharpe {recent:.2f} vs {early:.2f} before (fading; value factor)"
     return None
 
 

@@ -528,7 +528,8 @@
     "strict_until": "2026-12-31",
     "hard_max_turnover": 0.3,
     "hard_min_margin_bps": 4,
-    "min_sub_universe_ratio": 0.7
+    "min_sub_universe_ratio": 0.7,
+    "recent_min_ratio": 0.5
   },
   "power_pool_theme": {
     "region": "ASI",

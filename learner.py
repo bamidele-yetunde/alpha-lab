@@ -50,19 +50,22 @@ REPAIRS = {
     # User, 2026-12-02 ("repair all Power Pool"): ASI alphas need Sharpe 1 on Japanese stocks alone. 127 of 152
     # ASI alphas with Sharpe >= 1.2 failed only that, some at 0.84-0.93. Country-neutral settings balance the
     # bet inside each country; a faster or slower version can lift the Japan part.
-    "LOW_ASI_JPN_SHARPE": ["neut_country", "neut_market", "decay_down", "neut_industry", "decay_up5"],
+    "LOW_ASI_JPN_SHARPE": ["neut_country", "neut_ind_country", "neut_market", "decay_down", "neut_industry", "decay_up5"],
     # User, 2026-12-09 ("why am i not getting power pool"): on Dec 7-8, 348 of 418 ASI alphas failed BRAIN's
     # robust-universe check (the alpha must also hold up on the larger, more liquid stocks), and it had no repair.
     # Size-neutral and rank() stop the bet leaning on small stocks; market/country neutral balance it.
-    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": ["size_neutral", "rank", "neut_market", "neut_country", "decay_up5"],
-    "LOW_ROBUST_UNIVERSE_RETURNS": ["size_neutral", "rank", "neut_market", "neut_country", "decay_up5"],
+    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": ["size_neutral", "cluster_size", "rank", "neut_market", "neut_country", "decay_up5"],
+    "LOW_ROBUST_UNIVERSE_RETURNS": ["size_neutral", "cluster_size", "rank", "neut_market", "neut_country", "decay_up5"],
 }
 
 # Fixes for alphas that pass everything except self-correlation (or robustness): change what the
 # alpha holds so its P&L stops tracking your submitted alphas. Learned success rates re-rank them.
 CORR_REPAIRS = ["subtract_corr", "neut_none", "neut_market", "neut_sector", "neut_industry", "neut_subindustry",
                 "field_swap", "group_swap", "universe_swap", "size_neutral", "neut_crowding", "neut_slow_and_fast",
-                "neut_statistical"]
+                "neut_statistical",
+                # Re-shaping recipes (2026-12-09), see WRAPS.
+                "vneut_cap", "vneut_mom", "resid_returns", "resid_cap", "cluster_size", "cluster_vol",
+                "neut_ind_country", "av_diff"]
 NEUTRALIZATIONS = ["NONE", "MARKET", "SECTOR", "INDUSTRY", "SUBINDUSTRY"]
 UNIVERSES = ["TOP3000", "TOP2000", "TOP1000", "TOP500"]
 
@@ -258,10 +261,38 @@ def components(row):
     return [f"{dim}:{value}" for dim, value in values.items() if value != ""]
 
 
+# Re-shaping recipes (user, 2026-12-09, learned from the public alpha-harness project): each wraps the whole alpha
+# in one operator that takes out a known common bet, so the result is genuinely different (no noise added).
+# Their success on this account is learned like every other repair (repair_stats), so weak ones sink.
+MULTI_COUNTRY = {"ASI", "GLB", "EUR", "AMR"}
+WRAPS = {
+    # Industry inside each country: removes each country's own market move (helps ASI's Japan test).
+    "neut_ind_country": "group_neutralize({e}, densify(group_cartesian_product(industry, country)))",
+    # Score against peers of the same sector and size band (3 bands: finer ones starve buckets).
+    "cluster_size": 'group_zscore({e}, densify(group_cartesian_product(sector, bucket(rank(cap), buckets = "0.33, 0.66"))))',
+    "cluster_vol": 'group_neutralize({e}, densify(group_cartesian_product(sector, '
+                   'bucket(rank(ts_std_dev(returns, 63)), buckets = "0.33, 0.66"))))',
+    "vneut_cap": "vector_neut({e}, log(cap))",                    # no company-size bet
+    "vneut_mom": "vector_neut({e}, ts_delta(close, 5))",          # no one-week price-move bet
+    "resid_returns": "ts_regression({e}, returns, 63, rettype = 0)",
+    "resid_cap": "ts_regression({e}, log(cap), 252, rettype = 0)",
+    "av_diff": "ts_av_diff({e}, 20)",
+}
+
+
 def apply_repair(kind, expr, overrides, base):
     """Return (expression, overrides) after one repair, or None if it would change nothing."""
     full = {**base, **overrides}
     new = dict(full)
+    if kind in WRAPS:
+        if ";" in expr or re.search(r"\b[a-z_]+\s*=(?!=)", expr.lower()):
+            return None  # multi-line alpha: can't be wrapped as one expression
+        if kind == "neut_ind_country" and full.get("region", "USA") not in MULTI_COUNTRY:
+            return None  # one country only: same as industry neutralization
+        head = WRAPS[kind].split("{e}")[0]
+        if head in expr:
+            return None  # already wrapped this way
+        return WRAPS[kind].format(e=expr), dict(overrides)
     if kind == "flip":
         expr = f"-({expr})"
     elif kind == "smooth":
@@ -724,7 +755,7 @@ class Knowledge:
         overrides = json.loads(r["settings"] or "{}")
         full = {**base, **overrides}
         expr, field = r["expression"], r["field"]
-        if kind.startswith("neut_"):
+        if kind.startswith("neut_") or kind in WRAPS:
             result = apply_repair(kind, expr, overrides, base)
             if result:
                 yield result[0], result[1], field
@@ -1086,7 +1117,7 @@ class Knowledge:
             for kind in kinds:
                 if added >= cfg["repairs_per_alpha"] or len(jobs) >= budget:
                     break
-                if kind == r["repair"] and kind in ("flip", "smooth", "decay_linear", "rank"):
+                if kind == r["repair"] and (kind in ("flip", "smooth", "decay_linear", "rank") or kind in WRAPS):
                     continue  # wrapping the same operator twice adds nothing
                 result = apply_repair(kind, r["expression"], overrides, base)
                 if not result:
