@@ -54,8 +54,13 @@ REPAIRS = {
     # User, 2026-12-09 ("why am i not getting power pool"): on Dec 7-8, 348 of 418 ASI alphas failed BRAIN's
     # robust-universe check (the alpha must also hold up on the larger, more liquid stocks), and it had no repair.
     # Size-neutral and rank() stop the bet leaning on small stocks; market/country neutral balance it.
-    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": ["size_neutral", "cluster_size", "rank", "neut_market", "neut_country", "decay_up5"],
-    "LOW_ROBUST_UNIVERSE_RETURNS": ["size_neutral", "cluster_size", "rank", "neut_market", "neut_country", "decay_up5"],
+    # Dec 9: size-neutral/rank left 24 of 25 still failing. The limit is 90% of the alpha's own Sharpe on the
+    # robust (liquid) universe, so the alpha must live in liquid stocks: try the smaller, more liquid ASI
+    # universes (MINVOL10M, TOP500; never tried before) first. Learned stats drop them if BRAIN refuses.
+    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": ["univ_minvol10m", "univ_top500", "size_neutral", "cluster_size", "rank", "neut_market",
+        "neut_country", "decay_up5"],
+    "LOW_ROBUST_UNIVERSE_RETURNS": ["univ_minvol10m", "univ_top500", "size_neutral", "cluster_size", "rank", "neut_market",
+        "neut_country", "decay_up5"],
 }
 
 # Fixes for alphas that pass everything except self-correlation (or robustness): change what the
@@ -316,6 +321,10 @@ def apply_repair(kind, expr, overrides, base):
         new["truncation"] = 0.05
     elif kind.startswith("neut_"):
         new["neutralization"] = kind[5:].upper()
+    elif kind.startswith("univ_"):
+        if full.get("region", "USA") != "ASI":
+            return None  # MINVOL10M / TOP500 are ASI universe names
+        new["universe"] = kind[5:].upper()
     if new == full and kind not in ("flip", "smooth", "decay_linear", "rank", "size_neutral"):
         return None
     return expr, {k: v for k, v in new.items() if k in overrides or v != base.get(k)}
