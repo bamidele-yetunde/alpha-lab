@@ -1623,7 +1623,8 @@ def submission_order(ready, cfg, checks=None):
     def counts_for_prize(r):  # user, 2026-11-18: until the theme ends, these go ahead of a better margin
         return bool(theme and checks is not None and alpha_kind(r, checks) == "POWER_POOL" and in_theme(r))
     rest = sorted((r for r in ready if not r.get("super")),
-                  key=lambda r: (push.get(r["alpha_id"], 3), not counts_for_prize(r), tier_rank[value_tier(r, cfg, prod)],
+                  # Prize first, even before the pyramid push (user, 2026-12-15: "push harder cos i need to win").
+                  key=lambda r: (not counts_for_prize(r), push.get(r["alpha_id"], 3), tier_rank[value_tier(r, cfg, prod)],
                                  not in_theme(r), -num(r["fitness"]) * (1 + lift(r))))
     return supers + rest
 
