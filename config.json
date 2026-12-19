@@ -108,7 +108,7 @@
     "USA": 0.1,
     "EUR": 0.06,
     "GLB": 0.08,
-    "ASI": 0.3,
+    "ASI": 0.5,
     "CHN": 0.06,
     "KOR": 0.03,
     "TWN": 0.06,
@@ -615,5 +615,5 @@
     "after_hour_local": 16
   },
   "regular_repairs_per_cycle": 8,
-  "japan_repairs_per_cycle": 8
+  "japan_repairs_per_cycle": 16
 }
