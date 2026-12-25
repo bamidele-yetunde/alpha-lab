@@ -2870,7 +2870,7 @@ def underutilized_sets(cfg):
     if not underutil_cfg(cfg):
         return {}
     data = load_underutilized()
-    if data.get("_v") != 2:  # the Dec 25 morning lists flagged every field (see refresh_underutilized)
+    if data.get("_v") != 3:  # earlier lists (v1, v2) flagged every field (see refresh_underutilized)
         return {}
     return {g: set(ids) for g, ids in data.items() if not g.startswith("_") and ids}
 
@@ -2878,7 +2878,7 @@ def underutilized_sets(cfg):
 def refresh_underutilized(cfg):
     """Download which Delay-1 fields BRAIN flags Underutilized, one region per call (`underutilized.regions`, in
     order; each again after `refresh_hours`). The flag's name in BRAIN's answer is not documented, so a field
-    counts when its record mentions "underutil" anywhere. A filter parameter is tried first (a few one-row
+    counts when its record has "underutilized": true. A filter parameter is tried first (a few one-row
     requests); without one, all of the region's fields are read, at most `max_pages` pages of 50."""
     from learner import brain_scope
     u = underutil_cfg(cfg)
@@ -2886,6 +2886,8 @@ def refresh_underutilized(cfg):
         return
     full = load_config()
     data = load_underutilized()
+    if data.get("_v") != 3:  # lists from the faulty text match: start over
+        data = {}
     at = data.get("_at", {})
     now = datetime.now()
     todo = [g for g in u.get("regions", []) if not at.get(g)
@@ -2925,8 +2927,9 @@ def refresh_underutilized(cfg):
             return
         j = r.json()
         for fd in j.get("results", []):
-            text = json.dumps(fd).lower()
-            if filt or "underutil" in text:
+            # BRAIN's field record carries "underutilized": true/false (probe, 2026-12-25 14:30); the earlier
+            # text match also hit the false ones, which is why every field was flagged.
+            if fd.get("underutilized") is True:
                 found.append(fd["id"])
                 if sample is None:
                     sample = json.dumps(fd)[:700]
@@ -2934,15 +2937,10 @@ def refresh_underutilized(cfg):
         params["offset"] += 50
         if not j.get("results") or params["offset"] >= (j.get("count") or 0):
             break
-    if total and len(found) >= 0.9 * min(total, pages * 50):
-        # 2026-12-25: every record mentioned "underutil" (the theme name sits in each record), so this test
-        # can't tell flagged fields apart. Keep nothing rather than boost everything.
-        log(f"UNDERUTILIZED {label}: {len(found)} of {pages * 50} records mention it - not a usable flag; kept none")
-        found = []
     data[label] = sorted(set(found))
     at[label] = now.isoformat(timespec="seconds")
     data["_at"] = at
-    data["_v"] = 2
+    data["_v"] = 3
     write_atomic(UNDERUTIL, json.dumps(data))
     log(f"UNDERUTILIZED {label}: {len(data[label])} of {total} Delay-1 fields flagged "
         f"({'filter' if filt else 'scanned'} {pages} pages)" + (f"; e.g. {sample}" if sample else ""))
