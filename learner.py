@@ -614,6 +614,9 @@ class Knowledge:
             pools[kind][dataset].append(field_id)
         field_ids = known_fields or {f for f, _, _ in fields}
         saturated = {f: 0.2 for f, k in self.field_passes.items() if k >= cfg["max_passes_per_field"]}
+        boost = getattr(self, "field_boost", None) or {}  # {region: underutilized field ids} (alpha_tool)
+        ushare = (cfg.get("underutilized") or {}).get("explore_share", 0.7)
+        ubw = (cfg.get("underutilized") or {}).get("boost", 3.0)
         per_field = Counter()
         banned_fields = self.burned_fields | self.submitted_fields
         # Fields never tried WITH THIS SHAPE (not burned or used in your submissions), by type and dataset.
@@ -644,8 +647,16 @@ class Knowledge:
                             and explored_in[d] < max(2, n_explore // 4)]
                 if not datasets:
                     return None, None
+                # Underutilized theme (user, 2026-12-25): `underutilized.explore_share` of the time, datasets and
+                # fields BRAIN flags Underutilized in the dataset's region (Power Pool alphas must use one).
+                if boost and random.random() < ushare:
+                    ud = [d for d in datasets if any(per_field[f] == 0 and f in boost.get(region_of(d), ())
+                                                     for f in fresh[d])]
+                    datasets = ud or datasets
                 dataset = random.choice(sorted(datasets))
                 options = [f for f in fresh[dataset] if per_field[f] == 0]
+                if boost and options and random.random() < ushare:
+                    options = [f for f in options if f in boost.get(region_of(dataset), ())] or options
                 return (random.choice(options), dataset) if options else (None, None)
             datasets = [d for d in pools[kind] if d != exclude_dataset and keep(d)]
             if not datasets:
@@ -654,7 +665,13 @@ class Knowledge:
             dataset = self.pick("dataset", allowed("dataset", sorted(datasets)), getattr(self, "pyramid_boost", None))
             options = [f for f in allowed("field", pools[kind][dataset])
                        if per_field[f] < cfg["max_per_field_per_cycle"] and f not in banned_fields]
-            return (self.pick("field", options, saturated), dataset) if options else (None, None)
+            weights = saturated
+            if boost and boost.get(region_of(dataset)):
+                weights = dict(saturated)
+                for f in options:
+                    if f in boost[region_of(dataset)]:
+                        weights[f] = weights.get(f, 1.0) * ubw
+            return (self.pick("field", options, weights), dataset) if options else (None, None)
 
         # `explore_share` of the new ideas go to never-tried fields (new families), the rest to what works.
         n_explore = round(n * cfg.get("explore_share", 0.5))

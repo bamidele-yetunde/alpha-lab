@@ -51,6 +51,7 @@ SUBMITTED = HERE / "submitted_alphas.csv"
 READY = HERE / "READY_TO_SUBMIT.csv"
 IDEAS = HERE / "ideas.txt"
 NOTIFIED = HERE / "notified.json"
+UNDERUTIL = HERE / "underutilized.json"  # {region: [field ids BRAIN flags Underutilized], "_at": {region: time}}
 OPERATORS = HERE / "operators.json"
 NOVELTY = HERE / "novelty.json"
 PRODCORR = HERE / "prodcorr.json"  # alpha id -> production correlation (BRAIN), see update_prod_corr
@@ -2061,11 +2062,17 @@ def worth_checking(row, cfg):
     that is under the regular bar can only become an off-theme Power Pool alpha, which BRAIN refuses
     (PURE_POWER_POOL_THEME). Its description and slow BRAIN check (1-6 minutes each, one after every such
     simulation on Dec 2) are skipped until the theme ends."""
-    from learner import num
+    from learner import num, fields_in, sharpe_bar
+    region = json.loads(row.get("settings") or "{}").get("region", "USA")
+    under = underutilized_sets(cfg).get(region)
+    if under and not (fields_in(row.get("expression") or "") & under):
+        # Underutilized theme (user, 2026-12-25): a pass under the regular bar can only be a Power Pool alpha,
+        # and BRAIN takes only those using an Underutilized field.
+        if not (abs(num(row.get("sharpe"))) >= sharpe_bar(cfg, region) and abs(num(row.get("fitness"))) >= 1.0):
+            return False
     theme = theme_region(cfg)
     if not theme:
         return True
-    region = json.loads(row.get("settings") or "{}").get("region", "USA")
     if region == theme:
         return True
     from learner import sharpe_bar
@@ -2320,6 +2327,7 @@ def run_cycle(cfg, dry_run=False):
     cfg["_focus_region"] = focus_region(cfg)  # the learner gives it a bigger share of the new ideas
     know_now = knowledge(cfg)
     know_now.pyramid_boost = pyramid_boosts(cfg)  # unfinished pyramids get more of the ideas
+    know_now.field_boost = underutilized_sets(cfg)  # theme fields (Underutilized Power Pool, Dec 21 - Jan 17)
     # Fewer operators per alpha ranks higher in BRAIN's Genius tie-breakers: +-5% per operator around 4.
     know_now.template_weight = {t: max(0.85, min(1.15, 1 + cfg.get("simple_bonus", 0.05) * (4 - alpha_shape(t)[0])))
                                 for t in templates}
@@ -2801,6 +2809,94 @@ def check_competitions(cfg):
     save_notified(state)
 
 
+def underutil_cfg(cfg):
+    """`underutilized` config while BRAIN's "D1 Underutilized Fields Power Pool Jan'27" theme runs (user pasted it
+    2026-12-25: Dec 21 - Jan 17, any region, Delay 1, Power Pool alphas must use fields BRAIN flags Underutilized)."""
+    u = cfg.get("underutilized") or {}
+    return u if u.get("until", "") >= brain_today() else {}
+
+
+def load_underutilized():
+    try:
+        return json.loads(UNDERUTIL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def underutilized_sets(cfg):
+    """{region label: set of underutilized field ids}, empty when the theme is over or nothing is known yet."""
+    if not underutil_cfg(cfg):
+        return {}
+    return {g: set(ids) for g, ids in load_underutilized().items() if not g.startswith("_") and ids}
+
+
+def refresh_underutilized(cfg):
+    """Download which Delay-1 fields BRAIN flags Underutilized, one region per call (`underutilized.regions`, in
+    order; each again after `refresh_hours`). The flag's name in BRAIN's answer is not documented, so a field
+    counts when its record mentions "underutil" anywhere. A filter parameter is tried first (a few one-row
+    requests); without one, all of the region's fields are read, at most `max_pages` pages of 50."""
+    from learner import brain_scope
+    u = underutil_cfg(cfg)
+    if not u:
+        return
+    full = load_config()
+    data = load_underutilized()
+    at = data.get("_at", {})
+    now = datetime.now()
+    todo = [g for g in u.get("regions", []) if not at.get(g)
+            or (now - datetime.fromisoformat(at[g])).total_seconds() >= u.get("refresh_hours", 24) * 3600]
+    if not todo:
+        return
+    label = todo[0]
+    region, delay = brain_scope(label, full)
+    if delay != 1:
+        at[label] = now.isoformat(timespec="seconds")
+        data["_at"] = at
+        write_atomic(UNDERUTIL, json.dumps(data))
+        return
+    universe = (full.get("regions", {}).get(label) or {}).get("universe") or full["settings"]["universe"]
+    base = {"instrumentType": "EQUITY", "region": region, "delay": 1, "universe": universe, "limit": 1, "offset": 0}
+    b = brain()
+
+    def count(extra):
+        r = b.request("GET", "/data-fields", params={**base, **extra})
+        return r.json().get("count") if r.status_code == 200 else None
+    total = count({})
+    filt = {}
+    for extra in ({"underutilized": "true"}, {"isUnderutilized": "true"}, {"underUtilized": "true"},
+                  {"flag": "UNDERUTILIZED"}, {"flags": "UNDERUTILIZED"}, {"tag": "UNDERUTILIZED"},
+                  {"theme": "UNDERUTILIZED"}, {"underutilized": "1"}):
+        n = count(extra)
+        if n is not None and total and 0 < n < total:
+            filt = extra
+            log(f"UNDERUTILIZED {label}: BRAIN filter {extra} gives {n} of {total} fields")
+            break
+    found, sample, pages = [], None, 0
+    params = {**base, **filt, "limit": 50}
+    while pages < u.get("max_pages", 300):
+        r = b.request("GET", "/data-fields", params=params)
+        if r.status_code != 200:
+            log(f"UNDERUTILIZED {label}: BRAIN answered {r.status_code}; trying again next time")
+            return
+        j = r.json()
+        for fd in j.get("results", []):
+            text = json.dumps(fd).lower()
+            if filt or "underutil" in text:
+                found.append(fd["id"])
+                if sample is None:
+                    sample = json.dumps(fd)[:700]
+        pages += 1
+        params["offset"] += 50
+        if not j.get("results") or params["offset"] >= (j.get("count") or 0):
+            break
+    data[label] = sorted(set(found))
+    at[label] = now.isoformat(timespec="seconds")
+    data["_at"] = at
+    write_atomic(UNDERUTIL, json.dumps(data))
+    log(f"UNDERUTILIZED {label}: {len(data[label])} of {total} Delay-1 fields flagged "
+        f"({'filter' if filt else 'scanned'} {pages} pages)" + (f"; e.g. {sample}" if sample else ""))
+
+
 def probe_power_pool_theme(cfg):
     """One-time look (user, 2026-12-25 "check it using the bot"): which Power Pool theme BRAIN runs now. From
     Dec 22 BRAIN refused every Power Pool alpha (GLB and ASI) with PURE_POWER_POOL_THEME, and themes are not in
@@ -2850,6 +2946,12 @@ def watch_once(cfg):
         raise
     except Exception as e:
         log(f"COMPETITIONS check failed, will try again: {str(e)[:120]}")
+    try:
+        refresh_underutilized(cfg)
+    except BrainLoginBlocked:
+        raise
+    except Exception as e:
+        log(f"UNDERUTILIZED refresh failed, will try again: {str(e)[:120]}")
     try:
         probe_power_pool_theme(cfg)
     except BrainLoginBlocked:
