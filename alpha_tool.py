@@ -1150,9 +1150,21 @@ def write_reports(cfg):
     # User, 2026-10-23: SuperAlpha first, then Power Pool, then regular alphas, within the shared 4 a day.
     shared_room = max(0, total - used["REGULAR"] - used["POWER_POOL"])
     pool_ready = [r for r in ready if alpha_kind(r, know.checks) == "POWER_POOL"]
-    pool_room = 0 if not power_pool_window(cfg) else min(
-        max(0, cfg.get("power_pool_daily_quota", 4) - used["POWER_POOL"]), shared_room)
     focus = focus_region(cfg)
+    # User, 2026-12-25 ("push harder on china, i need 10"; CAC2026 needs 10 CHN alphas by Jan 4): until
+    # `focus_push.until`, the focus region's Power Pool alphas get `focus_push.pool_extra` more daily slots
+    # (BRAIN's own monthly cap is 10 per region); other regions keep `power_pool_daily_quota`.
+    pp_q = cfg.get("power_pool_daily_quota", 4)
+    fpush = cfg.get("focus_push") or {}
+    pp_extra = fpush.get("pool_extra", 0) if focus and fpush.get("until", "") >= brain_today() else 0
+    pool_room = 0 if not power_pool_window(cfg) else min(
+        max(0, pp_q + pp_extra - used["POWER_POOL"]), shared_room)
+    if pp_extra:
+        others_pp = [r["alpha_id"] for r in pool_ready if alpha_region(r["alpha_id"]) != focus]
+        held_pp = set(others_pp[max(0, pp_q - used["POWER_POOL"]):])
+        ready = [r for r in ready if r["alpha_id"] not in held_pp]
+        pool_ready = [r for r in pool_ready if r["alpha_id"] not in held_pp]
+        backups.update({h: (0.0, f"today's quota of Power Pool alphas outside {focus}") for h in held_pp})
     # `region_build` (user, 2026-10-30): up to 3 IND regular alphas a day on their own slots.
     build, build_used = build_room(cfg)
     room_left = dict(build)
@@ -1185,7 +1197,7 @@ def write_reports(cfg):
     tried_today = {a for a, d in load_notified().get("submit_attempts", {}).items() if d == brain_today()}
     for kind, room, key in (("POWER_POOL", pool_room, "Power Pool"), ("REGULAR", regular_room, "alpha")):
         same = sorted((r for r in ready if alpha_kind(r, know.checks) == kind),
-                      key=lambda r: r["alpha_id"] in tried_today)
+                      key=lambda r: (r["alpha_id"] in tried_today, alpha_region(r["alpha_id"]) != focus))
         if len(same) > room:
             held = {r["alpha_id"] for r in same[room:]}
             ready = [r for r in ready if r["alpha_id"] not in held]
@@ -2332,6 +2344,7 @@ def run_cycle(cfg, dry_run=False):
     n_new = cfg["new_alphas_per_cycle"]
     n_family = round(n_new * cfg.get("family_share", 0.5))
     cfg["_focus_region"] = focus_region(cfg)  # the learner gives it a bigger share of the new ideas
+    cfg["_today"] = brain_today()
     know_now = knowledge(cfg)
     know_now.pyramid_boost = pyramid_boosts(cfg)  # unfinished pyramids get more of the ideas
     know_now.field_boost = underutilized_sets(cfg)  # theme fields (Underutilized Power Pool, Dec 21 - Jan 17)

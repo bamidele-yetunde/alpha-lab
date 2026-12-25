@@ -113,7 +113,7 @@
     "KOR": 0.03,
     "TWN": 0.06,
     "AMR": 0.03,
-    "IND": 0.43,
+    "IND": 0.3,
     "DEU": 0.03,
     "GBR": 0.03,
     "USA0": 0.18
@@ -492,9 +492,10 @@
   "regular_after_hour_et": 0,
   "regular_daily_quota": 1,
   "focus_region": "CHN",
+  "focus_push": {"until": "2027-01-04", "pool_extra": 2},
   "focus_target": 10,
   "focus_regular_quota": 4,
-  "focus_boost": 1.5,
+  "focus_boost": 4,
   "focus_fallback_after_hour_et": 0,
   "focus_fallback_quota": 1,
   "pyramid_boost": 2.0,
@@ -615,7 +616,7 @@
     "after_hour_local": 16
   },
   "regular_repairs_per_cycle": 8,
-  "japan_repairs_per_cycle": 8,
+  "japan_repairs_per_cycle": 16,
   "theme_probe": "2026-12-25b",
   "region_min_sharpe": {"CHN": 2.07},
   "underutilized": {"until": "2027-01-27", "regions": ["CHN", "USA", "ASI", "EUR", "GLB", "IND", "TWN", "KOR"], "refresh_hours": 24, "max_pages": 300, "explore_share": 0.7, "boost": 3.0, "dataset_boost": 2.5, "datasets": {"USA": ["equity_forum_data", "news_sentiment_nlp", "event_relation", "news_sentiment_dl", "other546"], "ASI": ["ai_news_scores", "mmp_nlp_sentiment", "behavioral_signals", "model307", "news85"], "EUR": ["london_sentiment", "news_sentiment_dl", "news_sentiment_nlp", "ai_news_scores", "workforce_flow_skills"], "GLB": ["finnews_nlp_scores", "retail_sentiment_cn", "event_relation", "model307", "other546"]}}

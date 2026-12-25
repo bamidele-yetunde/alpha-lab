@@ -484,6 +484,10 @@ class Knowledge:
                 factor = max(factor, 1.0)
             out[g] = round(prior.get(g, cfg.get("new_region_share", 0.06)) * factor, 4)
             if g == cfg.get("_focus_region"):
+                # User, 2026-12-25 ("push harder on china"): during `focus_push` its weak results don't shrink
+                # its share (CHN fell to ~16% of tests on Dec 25 with a 0.3 prior).
+                if (cfg.get("focus_push") or {}).get("until", "") >= cfg.get("_today", ""):
+                    out[g] = round(prior.get(g, cfg.get("new_region_share", 0.06)) * max(factor, 1.0), 4)
                 out[g] = round(out[g] * cfg.get("focus_boost", 5), 4)  # building this region's pool
         self.region_stats = {g: (sims[g], good[g]) for g in regions}
         return out
