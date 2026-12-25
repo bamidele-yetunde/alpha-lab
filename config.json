@@ -616,5 +616,6 @@
   },
   "regular_repairs_per_cycle": 8,
   "japan_repairs_per_cycle": 8,
-  "theme_probe": "2026-12-25"
+  "theme_probe": "2026-12-25",
+  "region_min_sharpe": {"CHN": 2.07}
 }

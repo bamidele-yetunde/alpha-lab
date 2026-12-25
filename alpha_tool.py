@@ -2060,7 +2060,8 @@ def worth_checking(row, cfg):
     region = json.loads(row.get("settings") or "{}").get("region", "USA")
     if region == theme:
         return True
-    return (abs(num(row.get("sharpe"))) >= cfg.get("consultant_min_sharpe", 1.58)
+    from learner import sharpe_bar
+    return (abs(num(row.get("sharpe"))) >= sharpe_bar(cfg, region)
             and abs(num(row.get("fitness"))) >= 1.0)
 
 

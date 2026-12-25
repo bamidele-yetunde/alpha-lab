@@ -222,6 +222,12 @@ def novelty_factor(row):
 REGULAR_SHARPE = 1.58  # consultant bar (was 1.25 before 18 Oct 2026); fitness bar 1.0
 
 
+def sharpe_bar(cfg, region):
+    """The regular-alpha Sharpe bar for a region: BRAIN asks more in some (CHN D1: 2.07, also for the 2-year
+    Sharpe, seen in 1,243 CHN checks by 2026-12-24). `region_min_sharpe` in config, else `consultant_min_sharpe`."""
+    return (cfg.get("region_min_sharpe") or {}).get(region, cfg.get("consultant_min_sharpe", REGULAR_SHARPE))
+
+
 def prod_factor(row):
     """BRAIN's production correlation (limit 0.7) blocked every strong consultant alpha until 20 Oct:
     1 at 0.6 or below, 0.6 at 0.7, 0.2 from 0.8. Not measured: 1 below Sharpe 1.0 (never measured), else 0.7."""
@@ -1006,8 +1012,12 @@ class Knowledge:
                  and not self.children[r["alpha_id"]] and int(r["depth"] or 0) < cfg["max_repair_depth"] + 2
                  and not self.crowded(r) and not self.burned(r["expression"])
                  and json.loads(r["settings"] or "{}").get("region", "USA") != (cfg.get("power_pool_theme") or {}).get("region")]
-        # closest to the bar first: the smaller of the two shortfalls (Sharpe vs 1.58, fitness vs 1.0)
-        cands.sort(key=lambda r: max(bar - num(r["sharpe"]), 1.0 - num(r["fitness"])))
+        # Focus region first (user, 2026-12-25: China competition), then closest to the bar: the smaller of the two
+        # shortfalls (Sharpe vs the region's bar, fitness vs 1.0)
+        def reg(r):
+            return json.loads(r["settings"] or "{}").get("region", "USA")
+        cands.sort(key=lambda r: (reg(r) != cfg.get("focus_region"),
+                                  max(sharpe_bar(cfg, reg(r)) - num(r["sharpe"]), 1.0 - num(r["fitness"]))))
         base, jobs = cfg["settings"], []
         for r in cands:
             overrides = json.loads(r["settings"] or "{}")
