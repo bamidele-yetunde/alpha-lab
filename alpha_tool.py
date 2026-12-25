@@ -2827,7 +2827,10 @@ def underutilized_sets(cfg):
     """{region label: set of underutilized field ids}, empty when the theme is over or nothing is known yet."""
     if not underutil_cfg(cfg):
         return {}
-    return {g: set(ids) for g, ids in load_underutilized().items() if not g.startswith("_") and ids}
+    data = load_underutilized()
+    if data.get("_v") != 2:  # the Dec 25 morning lists flagged every field (see refresh_underutilized)
+        return {}
+    return {g: set(ids) for g, ids in data.items() if not g.startswith("_") and ids}
 
 
 def refresh_underutilized(cfg):
@@ -2889,9 +2892,15 @@ def refresh_underutilized(cfg):
         params["offset"] += 50
         if not j.get("results") or params["offset"] >= (j.get("count") or 0):
             break
+    if total and len(found) >= 0.9 * min(total, pages * 50):
+        # 2026-12-25: every record mentioned "underutil" (the theme name sits in each record), so this test
+        # can't tell flagged fields apart. Keep nothing rather than boost everything.
+        log(f"UNDERUTILIZED {label}: {len(found)} of {pages * 50} records mention it - not a usable flag; kept none")
+        found = []
     data[label] = sorted(set(found))
     at[label] = now.isoformat(timespec="seconds")
     data["_at"] = at
+    data["_v"] = 2
     write_atomic(UNDERUTIL, json.dumps(data))
     log(f"UNDERUTILIZED {label}: {len(data[label])} of {total} Delay-1 fields flagged "
         f"({'filter' if filt else 'scanned'} {pages} pages)" + (f"; e.g. {sample}" if sample else ""))
@@ -2915,6 +2924,22 @@ def probe_power_pool_theme(cfg):
             log(f"THEME PROBE {path}: {r.status_code} {r.text[:1500]!r}")
         except Exception as e:
             log(f"THEME PROBE {path}: error {str(e)[:120]}")
+    # Second look (2026-12-25 afternoon): every field record mentioned "underutil", so the flag's real shape is
+    # needed: one full CHN field record, and whether a theme-id filter narrows the field list.
+    try:
+        base = {"instrumentType": "EQUITY", "region": "CHN", "delay": 1, "universe": "TOP2000U", "limit": 2, "offset": 0}
+        r = b.request("GET", "/data-fields", params=base)
+        j = r.json() if r.status_code == 200 else {}
+        log(f"THEME PROBE field record: count={j.get('count')} {json.dumps((j.get('results') or [None])[0])[:3500]}")
+        for extra in ({"theme": "EygJeO4"}, {"themes": "EygJeO4"}, {"themes.id": "EygJeO4"}, {"theme.id": "EygJeO4"},
+                      {"themeId": "EygJeO4"}, {"underutilized": "true"}, {"isUnderutilized": "true"},
+                      {"usage": "UNDERUTILIZED"}, {"tag": "underutilized"}):
+            r = b.request("GET", "/data-fields", params={**base, **extra})
+            jj = r.json() if r.status_code == 200 else {}
+            first = (jj.get("results") or [{}])[0].get("id") if isinstance(jj, dict) else None
+            log(f"THEME PROBE filter {extra}: {r.status_code} count={jj.get('count') if isinstance(jj, dict) else None} first={first}")
+    except Exception as e:
+        log(f"THEME PROBE field record: error {str(e)[:150]}")
     refused = [c["alpha_id"] for c in load_csv(CHECKS) if "PURE_POWER_POOL_THEME" in (c.get("failed") or "")]
     if refused:
         aid = refused[-1]

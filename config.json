@@ -616,7 +616,7 @@
   },
   "regular_repairs_per_cycle": 8,
   "japan_repairs_per_cycle": 8,
-  "theme_probe": "2026-12-25",
+  "theme_probe": "2026-12-25b",
   "region_min_sharpe": {"CHN": 2.07},
-  "underutilized": {"until": "2027-01-17", "regions": ["CHN", "USA", "IND", "EUR", "GLB", "ASI", "TWN", "KOR"], "refresh_hours": 24, "max_pages": 300, "explore_share": 0.7, "boost": 3.0}
+  "underutilized": {"until": "2027-01-27", "regions": [], "refresh_hours": 24, "max_pages": 300, "explore_share": 0.7, "boost": 3.0}
 }
