@@ -922,6 +922,14 @@ def requeue_once(cfg):
          lambda a, f: "NOT_ROBUST" in f and f <= REGULAR_BAR | {"NOT_ROBUST"} | QUOTA_CHECKS
          and region.get(a, "USA") in (cfg.get("pyramid_push") or {}).get("waive_robustness_regions", []),
          "PYRAMID PUSH: {n} alphas in new regions blocked only by our robustness rule queued for a fresh check"),
+        # User, 2026-12-25 ("make sure China alpha enters today"): the ASI theme ended and BRAIN's theme changed on
+        # Dec 22 (GLB and ASI refused since). Alphas refused only as off-theme before then (CHN 11, EUR 10, TWN 10,
+        # USA 5, ...) were never tried under the new theme. GLB and ASI are left out: refused again since Dec 22.
+        ("theme_requeued_20261222", "re-check: BRAIN's Power Pool theme changed on Dec 22",
+         lambda a, f: f == {"PURE_POWER_POOL_THEME"} and latest[a]["checked_at"] < "2026-12-22"
+         and region.get(a, "USA") not in ("GLB", "ASI"),
+         "THEME: {n} Power Pool alphas refused only as off-theme before BRAIN's Dec 22 theme change queued for a "
+         "fresh check"),
     ]
     now = datetime.now().isoformat(timespec="seconds")
     for flag, detail, wanted, message in rounds:
