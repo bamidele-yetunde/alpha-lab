@@ -2792,6 +2792,45 @@ def check_competitions(cfg):
     save_notified(state)
 
 
+def probe_power_pool_theme(cfg):
+    """One-time look (user, 2026-12-25 "check it using the bot"): which Power Pool theme BRAIN runs now. From
+    Dec 22 BRAIN refused every Power Pool alpha (GLB and ASI) with PURE_POWER_POOL_THEME, and themes are not in
+    /competitions. Logs what a few likely endpoints and one refused alpha's full check say; runs once per
+    `theme_probe` value in config (change it to run again)."""
+    tag = cfg.get("theme_probe")
+    state = load_notified()
+    if not tag or state.get("theme_probe_done") == tag:
+        return
+    from brain import API as API_BASE
+    b = brain()
+    for path in ("/themes", "/themes?status=ACTIVE", "/power-pool/themes", "/users/self/themes",
+                 "/users/self/power-pool", "/competitions?limit=50&type=THEME"):
+        try:
+            r = b.s.get(API_BASE + path, timeout=30)
+            log(f"THEME PROBE {path}: {r.status_code} {r.text[:1500]!r}")
+        except Exception as e:
+            log(f"THEME PROBE {path}: error {str(e)[:120]}")
+    refused = [c["alpha_id"] for c in load_csv(CHECKS) if "PURE_POWER_POOL_THEME" in (c.get("failed") or "")]
+    if refused:
+        aid = refused[-1]
+        try:
+            checks, _ = b.check(aid, max_seconds=300)
+            keep = [c for c in checks if "THEME" in str(c.get("name", "")) or "POWER_POOL" in str(c.get("name", ""))]
+            log(f"THEME PROBE check of {aid}: {json.dumps(keep)[:3000]}")
+        except Exception as e:
+            log(f"THEME PROBE check of {aid}: error {str(e)[:200]}")
+        try:
+            r = b.s.get(f"{API_BASE}/alphas/{aid}", timeout=30)
+            j = r.json() if r.status_code == 200 else {}
+            log(f"THEME PROBE alpha {aid} fields: themes={j.get('themes')!r} pyramids={str(j.get('pyramids'))[:300]} "
+                f"classifications={str(j.get('classifications'))[:300]} competitions={j.get('competitions')!r}")
+        except Exception as e:
+            log(f"THEME PROBE alpha {aid}: error {str(e)[:120]}")
+    state = load_notified()
+    state["theme_probe_done"] = tag
+    save_notified(state)
+
+
 def watch_once(cfg):
     """Sync your submissions, re-check the ready list, then alphas waiting for a check."""
     from brain import BrainError, BrainLoginBlocked
@@ -2802,6 +2841,12 @@ def watch_once(cfg):
         raise
     except Exception as e:
         log(f"COMPETITIONS check failed, will try again: {str(e)[:120]}")
+    try:
+        probe_power_pool_theme(cfg)
+    except BrainLoginBlocked:
+        raise
+    except Exception as e:
+        log(f"THEME PROBE failed: {str(e)[:120]}")
     try:
         weekly_report(cfg)
     except BrainLoginBlocked:
