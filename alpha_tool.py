@@ -1392,6 +1392,13 @@ def pyramid_boosts(cfg):
         for ds in theme.get("datasets", []):
             key = f"{ds}@{theme['region']}"
             out[key] = out.get(key, 1.0) * theme.get("dataset_boost", 1.5)
+    # Underutilized Fields theme (user, 2026-12-25, "enforce every angle"): BRAIN's recommended datasets per region
+    # weigh `underutilized.dataset_boost` more until the theme ends (any region, Delay 1).
+    u = underutil_cfg(cfg)
+    for region, sets in (u.get("datasets") or {}).items():
+        for ds in sets:
+            key = ds if region == "USA" else f"{ds}@{region}"
+            out[key] = out.get(key, 1.0) * u.get("dataset_boost", 2.5)
     # User, 2026-12-02 ("repair all Power Pool"): during the ASI theme BRAIN takes only ASI Power Pool alphas,
     # and 92% of ASI simulations fail LOW_ASI_JPN_SHARPE (Sharpe on Japanese stocks under 1). `japan_learn`:
     # each ASI dataset's average Japan Sharpe so far (from BRAIN's check details) sets its weight: at least
@@ -2809,6 +2816,41 @@ def check_competitions(cfg):
     save_notified(state)
 
 
+def revive_value_holds(cfg):
+    """User, 2026-12-25 ("enforce every angle ... power pool and regular"): our 70% sub-universe rule marks an
+    alpha FAIL in the morning (SUB_UNIVERSE_70), so when the daily guarantee lifts that rule at 16:00 nothing is
+    left to submit (Dec 24-25: 5 regulars with Sharpe 2.8-3.6 dropped). Once a day, when the guarantee is due,
+    such alphas from the last `daily_guarantee.revive_days` (7) days go back for a fresh check, and today's
+    submit attempt on them is forgotten. BRAIN's own checks still decide."""
+    from datetime import timedelta
+    if not guarantee_due(cfg, "REGULAR"):
+        return
+    state = load_notified()
+    today = brain_today()
+    if state.get("value_holds_revived") == today:
+        return
+    since = (datetime.now() - timedelta(days=(cfg.get("daily_guarantee") or {}).get("revive_days", 7))).isoformat()
+    latest = {}
+    for c in load_csv(CHECKS):
+        if c["verdict"] in ("PASS", "FAIL", "RETRY"):
+            latest[c["alpha_id"]] = c
+    subs = {s["id"] for s in load_csv(SUBMITTED)}
+    again = [a for a, c in latest.items() if c["verdict"] == "FAIL" and c["failed"] == "SUB_UNIVERSE_70"
+             and c["checked_at"] >= since and a not in subs]
+    now = datetime.now().isoformat(timespec="seconds")
+    append_csv(CHECKS, CHECK_COLUMNS, [{"alpha_id": a, "checked_at": now, "verdict": "RETRY", "failed": "",
+                                        "self_corr": "", "corr_with": "", "yearly_sharpe": "",
+                                        "detail": "re-check: daily guarantee lifts the 70% sub-universe rule"}
+                                       for a in again])
+    tried = {a: d for a, d in state.get("submit_attempts", {}).items() if a not in again}
+    state = load_notified()
+    state["submit_attempts"] = tried
+    state["value_holds_revived"] = today
+    save_notified(state)
+    log(f"GUARANTEE: no regular yet today; {len(again)} alphas held only by our 70% sub-universe rule go back "
+        f"for a fresh check")
+
+
 def underutil_cfg(cfg):
     """`underutilized` config while BRAIN's "D1 Underutilized Fields Power Pool Jan'27" theme runs (user pasted it
     2026-12-25: Dec 21 - Jan 17, any region, Delay 1, Power Pool alphas must use fields BRAIN flags Underutilized)."""
@@ -2971,6 +3013,10 @@ def watch_once(cfg):
         raise
     except Exception as e:
         log(f"COMPETITIONS check failed, will try again: {str(e)[:120]}")
+    try:
+        revive_value_holds(cfg)
+    except Exception as e:
+        log(f"GUARANTEE revive failed: {str(e)[:120]}")
     try:
         refresh_underutilized(cfg)
     except BrainLoginBlocked:
