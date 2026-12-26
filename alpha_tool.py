@@ -2083,10 +2083,9 @@ def worth_checking(row, cfg):
     simulation on Dec 2) are skipped until the theme ends."""
     from learner import num, fields_in, sharpe_bar
     region = json.loads(row.get("settings") or "{}").get("region", "USA")
-    under = underutilized_sets(cfg).get(region)
-    if under and not (fields_in(row.get("expression") or "") & under):
+    if theme_fields_ok(row.get("expression"), region, cfg) is False:
         # Underutilized theme (user, 2026-12-25): a pass under the regular bar can only be a Power Pool alpha,
-        # and BRAIN takes only those using an Underutilized field.
+        # and BRAIN takes only those whose data fields are all Underutilized (theme_fields_ok).
         if not (abs(num(row.get("sharpe"))) >= sharpe_bar(cfg, region) and abs(num(row.get("fitness"))) >= 1.0):
             return False
     theme = theme_region(cfg)
@@ -2141,8 +2140,12 @@ def verify_pending(cfg, sync_each=False):
     # they sat at places 84-424 of 430. Backed-off ones wait their turn, so an erroring check can't hold the front.
     theme = theme_region(cfg)
     weak_bps = (cfg.get("value_rank") or {}).get("weak_margin_bps", 5)
-    priority = {r["alpha_id"] for r in know.sims if theme and r["alpha_id"] in pending and r["alpha_id"] not in waiting
-                and json.loads(r["settings"] or "{}").get("region") == theme and num(r["margin"]) * 10000 >= weak_bps}
+    # User, 2026-12-26 ("push harder on china, i need 10"): during `focus_push` the focus region's passes go first:
+    # 93 CHN in-sample passes were waiting, many untouched since Nov 22.
+    fp = cfg.get("focus_push") or {}
+    first = theme or (focus_region(cfg) if fp.get("until", "") >= brain_today() else None)
+    priority = {r["alpha_id"] for r in know.sims if first and r["alpha_id"] in pending and r["alpha_id"] not in waiting
+                and json.loads(r["settings"] or "{}").get("region") == first and num(r["margin"]) * 10000 >= weak_bps}
     pending.sort(key=lambda a: (a not in passed_before, a not in priority, -round(sharpe.get(a, 0), 1), -order[a]))
     global _last_verify
     import time
@@ -2888,6 +2891,24 @@ def underutilized_sets(cfg):
     return {g: set(ids) for g, ids in data.items() if not g.startswith("_") and ids}
 
 
+def theme_fields_ok(expr, region, cfg):
+    """Underutilized theme rule (2026-12-26): BRAIN refused Power Pool alphas that used one flagged field plus
+    `cap` (1YKb5AeR, 6XMdZ36p, Dec 25: MATCHES_THEMES warning, PURE_POWER_POOL_THEME), so every data field
+    (group names aside) must be flagged. None when no list is known for the region. Where the region's scan is
+    not complete yet, fields of unknown status are let through."""
+    from learner import fields_in
+    under = underutilized_sets(cfg).get(region)
+    if not under:
+        return None
+    fs = fields_in(expr or "")
+    if not fs:
+        return False
+    data = load_underutilized()
+    if region in data.get("_full", []):
+        return fs <= under
+    return bool(fs & under) and not (fs & set((data.get("_not") or {}).get(region, [])))
+
+
 def refresh_underutilized(cfg):
     """Download which Delay-1 fields BRAIN flags Underutilized, one region per call (`underutilized.regions`, in
     order; each again after `refresh_hours`). The flag's name in BRAIN's answer is not documented, so a field
@@ -2903,7 +2924,8 @@ def refresh_underutilized(cfg):
         data = {}
     at = data.get("_at", {})
     now = datetime.now()
-    todo = [g for g in u.get("regions", []) if not at.get(g)
+    full_done = set(data.get("_full", []))
+    todo = [g for g in u.get("regions", []) if not at.get(g) or g not in full_done
             or (now - datetime.fromisoformat(at[g])).total_seconds() >= u.get("refresh_hours", 24) * 3600]
     if not todo:
         return
@@ -2931,31 +2953,53 @@ def refresh_underutilized(cfg):
             filt = extra
             log(f"UNDERUTILIZED {label}: BRAIN filter {extra} gives {n} of {total} fields")
             break
-    found, sample, pages = [], None, 0
-    params = {**base, **filt, "limit": 50}
-    while pages < u.get("max_pages", 300):
-        r = b.request("GET", "/data-fields", params=params)
-        if r.status_code != 200:
-            log(f"UNDERUTILIZED {label}: BRAIN answered {r.status_code}; trying again next time")
-            return
-        j = r.json()
-        for fd in j.get("results", []):
-            # BRAIN's field record carries "underutilized": true/false (probe, 2026-12-25 14:30); the earlier
-            # text match also hit the false ones, which is why every field was flagged.
-            if fd.get("underutilized") is True:
-                found.append(fd["id"])
-                if sample is None:
-                    sample = json.dumps(fd)[:700]
-        pages += 1
-        params["offset"] += 50
-        if not j.get("results") or params["offset"] >= (j.get("count") or 0):
+    # BRAIN lists at most 10,000 fields (Dec 26: CHN has 17,013, so 7,062 were never seen); past that, read
+    # one dataset at a time.
+    found, flagged_not, sample, pages = [], [], None, 0
+    if total and total >= 10000:
+        dsets = sorted({r["dataset"] for r in load_csv(FIELDS) if (r.get("region") or "USA") == region})
+        scopes = [{"dataset.id": d} for d in dsets]
+    else:
+        scopes = [{}]
+    complete = True
+    for scope in scopes:
+        params = {**base, **filt, **scope, "limit": 50}
+        while True:
+            if pages >= u.get("max_pages", 600):
+                complete = False
+                break
+            r = b.request("GET", "/data-fields", params=params)
+            if r.status_code != 200:
+                log(f"UNDERUTILIZED {label}: BRAIN answered {r.status_code}; trying again next time")
+                return
+            j = r.json()
+            for fd in j.get("results", []):
+                # BRAIN's field record carries "underutilized": true/false (probe, 2026-12-25 14:30); the earlier
+                # text match also hit the false ones, which is why every field was flagged.
+                if fd.get("underutilized") is True:
+                    found.append(fd["id"])
+                    if sample is None:
+                        sample = json.dumps(fd)[:300]
+                elif fd.get("underutilized") is False:
+                    flagged_not.append(fd["id"])
+            pages += 1
+            params["offset"] += 50
+            if not j.get("results") or params["offset"] >= min(j.get("count") or 0, 10000):
+                break
+        if not complete:
             break
+    data.setdefault("_not", {})[label] = sorted(set(flagged_not))
+    full_done = set(data.get("_full", [])) - {label}
+    if complete:
+        full_done.add(label)
+    data["_full"] = sorted(full_done)
     data[label] = sorted(set(found))
     at[label] = now.isoformat(timespec="seconds")
     data["_at"] = at
     data["_v"] = 3
     write_atomic(UNDERUTIL, json.dumps(data))
-    log(f"UNDERUTILIZED {label}: {len(data[label])} of {total} Delay-1 fields flagged "
+    log(f"UNDERUTILIZED {label}: {len(data[label])} flagged, {len(flagged_not)} not ({total} listed, "
+        f"{'complete' if complete else 'INCOMPLETE'}, {len(scopes)} scopes) "
         f"({'filter' if filt else 'scanned'} {pages} pages)" + (f"; e.g. {sample}" if sample else ""))
 
 

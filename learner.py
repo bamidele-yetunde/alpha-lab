@@ -759,6 +759,11 @@ class Knowledge:
                 continue  # unknown field or operator: BRAIN would reject it
             if self.burned(expr):
                 continue  # a research idea that names a worn-out field directly
+            # Underutilized theme (2026-12-26): BRAIN wants every data field flagged, so in the focus region
+            # `underutilized.explore_share` of the ideas may use flagged fields only (e.g. no "/ cap").
+            if (region == cfg.get("_focus_region") and boost.get(region) and random.random() < ushare
+                    and not fields_in(expr) <= boost[region]):
+                continue
             seen.add(key)
             per_template[template] += 1
             if explore:
