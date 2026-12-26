@@ -94,7 +94,10 @@ jobs:
           fast_fails=0
           # Start no chunk after 18:10 UTC (19:10 Lagos), and work at most 270 min (+ one chunk of at most 70 min + saves
           # stays under the 350-min job limit). A chunk is 40 min, so work ends by about 19:00 UTC (20:00 Lagos).
-          now=$(date -u +%s); stop_at=$(date -u -d "today 18:10" +%s)
+          # Dec 26: a restart at 19:13 Lagos did nothing at all. Chunks may now start until 18:45 UTC, each shortened
+          # so it ends by about 18:55 UTC (19:55 Lagos): the day still ends by 20:00 Lagos.
+          hard_end=$(date -u -d "today 18:55" +%s)
+          now=$(date -u +%s); stop_at=$(date -u -d "today 18:45" +%s)
           left=$(( stop_at - now )); [ $left -gt $((270*60)) ] && left=$((270*60))
           start_ok=$(date -u -d "today 07:00" +%s)
           if [ $now -lt $start_ok ]; then left=0; fi
@@ -106,7 +109,10 @@ jobs:
             started=$SECONDS
             # Keep only the last ~200 KB of error output (it is saved with the state).
             if [ -f run_output.txt ]; then tail -c 200000 run_output.txt > run_output.tmp && mv run_output.tmp run_output.txt; fi
-            timeout 70m python alpha_tool.py run-for --minutes 40 >> run_output.txt 2>&1 || rc=$?
+            mins=$(( (hard_end - $(date -u +%s)) / 60 )); [ $mins -gt 40 ] && mins=40
+            if [ $mins -lt 8 ]; then echo "too close to 20:00 Lagos for another chunk"; break; fi
+            lim=70; [ $mins -lt 40 ] && lim=$((mins + 5))
+            timeout ${lim}m python alpha_tool.py run-for --minutes $mins >> run_output.txt 2>&1 || rc=$?
             if [ $rc -eq 76 ]; then
               # Still waiting for your face ID. With no live link the bot exits at once, so pause between looks
               # (every 40 seconds until 2026-11-18) and save the state at most every 15 minutes.
