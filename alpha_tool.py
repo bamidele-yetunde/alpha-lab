@@ -2146,7 +2146,11 @@ def verify_pending(cfg, sync_each=False):
     first = theme or (focus_region(cfg) if fp.get("until", "") >= brain_today() else None)
     priority = {r["alpha_id"] for r in know.sims if first and r["alpha_id"] in pending and r["alpha_id"] not in waiting
                 and json.loads(r["settings"] or "{}").get("region") == first and num(r["margin"]) * 10000 >= weak_bps}
-    pending.sort(key=lambda a: (a not in passed_before, a not in priority, -round(sharpe.get(a, 0), 1), -order[a]))
+    # During `focus_push` the focus region goes before earlier passes too (Dec 26: four re-checks of earlier
+    # passes errored ~1 min each at the head of the queue and no CHN alpha was reached before the session ended).
+    lead = (lambda a: (a not in priority, a not in passed_before)) if first and not theme else \
+        (lambda a: (a not in passed_before, a not in priority))
+    pending.sort(key=lambda a: (*lead(a), -round(sharpe.get(a, 0), 1), -order[a]))
     global _last_verify
     import time
     _last_verify = time.time()
