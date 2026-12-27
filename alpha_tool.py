@@ -957,6 +957,12 @@ def power_pool_window(cfg):
     return hour >= cfg.get("power_pool_after_hour_et", 20)
 
 
+def in_focus(label, focus, cfg):
+    """A region label belongs to the focus region: "CHN0" (China Delay 0, user 2026-12-27) counts as "CHN"."""
+    from learner import brain_scope
+    return bool(focus) and (label == focus or brain_scope(label, cfg)[0] == focus)
+
+
 def focus_region(cfg):
     """User, 2026-10-26 (option B): regular slots go to one region (`focus_region`) until it has `focus_target`
     (10) submitted alphas, BRAIN's minimum for a SuperAlpha there; then back to normal by itself. SuperAlphas
@@ -1160,7 +1166,7 @@ def write_reports(cfg):
     pool_room = 0 if not power_pool_window(cfg) else min(
         max(0, pp_q + pp_extra - used["POWER_POOL"]), shared_room)
     if pp_extra:
-        others_pp = [r["alpha_id"] for r in pool_ready if alpha_region(r["alpha_id"]) != focus]
+        others_pp = [r["alpha_id"] for r in pool_ready if not in_focus(alpha_region(r["alpha_id"]), focus, cfg)]
         held_pp = set(others_pp[max(0, pp_q - used["POWER_POOL"]):])
         ready = [r for r in ready if r["alpha_id"] not in held_pp]
         pool_ready = [r for r in pool_ready if r["alpha_id"] not in held_pp]
@@ -1180,7 +1186,7 @@ def write_reports(cfg):
                  and r["alpha_id"] not in building)
     if focus:  # only the focus region's regular alphas until it has enough for SuperAlphas
         others = [r["alpha_id"] for r in ready if alpha_kind(r, know.checks) == "REGULAR"
-                  and alpha_region(r["alpha_id"]) != focus and r["alpha_id"] not in building]
+                  and not in_focus(alpha_region(r["alpha_id"]), focus, cfg) and r["alpha_id"] not in building]
         fb, fb_pyr = focus_fallback_room(cfg, focus), focus_fallback_room(cfg, focus, extra)
         keep = fb + min(max(0, fb_pyr - fb), sum(1 for a in others if a in push))
         held = set(others[keep:])  # pyramid builders sort first, so they keep the extra slots
@@ -1197,7 +1203,7 @@ def write_reports(cfg):
     tried_today = {a for a, d in load_notified().get("submit_attempts", {}).items() if d == brain_today()}
     for kind, room, key in (("POWER_POOL", pool_room, "Power Pool"), ("REGULAR", regular_room, "alpha")):
         same = sorted((r for r in ready if alpha_kind(r, know.checks) == kind),
-                      key=lambda r: (r["alpha_id"] in tried_today, alpha_region(r["alpha_id"]) != focus))
+                      key=lambda r: (r["alpha_id"] in tried_today, not in_focus(alpha_region(r["alpha_id"]), focus, cfg)))
         if len(same) > room:
             held = {r["alpha_id"] for r in same[room:]}
             ready = [r for r in ready if r["alpha_id"] not in held]
@@ -2083,6 +2089,10 @@ def worth_checking(row, cfg):
     simulation on Dec 2) are skipped until the theme ends."""
     from learner import num, fields_in, sharpe_bar
     region = json.loads(row.get("settings") or "{}").get("region", "USA")
+    from learner import brain_scope
+    if underutil_cfg(cfg) and brain_scope(region, cfg)[1] != 1 and not (
+            abs(num(row.get("sharpe"))) >= sharpe_bar(cfg, region) and abs(num(row.get("fitness"))) >= 1.0):
+        return False  # under the regular bar a Delay-0 alpha could only be Power Pool, and the theme is Delay 1
     if theme_fields_ok(row.get("expression"), region, cfg) is False:
         # Underutilized theme (user, 2026-12-25): a pass under the regular bar can only be a Power Pool alpha,
         # and BRAIN takes only those whose data fields are all Underutilized (theme_fields_ok).
@@ -2145,7 +2155,7 @@ def verify_pending(cfg, sync_each=False):
     fp = cfg.get("focus_push") or {}
     first = theme or (focus_region(cfg) if fp.get("until", "") >= brain_today() else None)
     priority = {r["alpha_id"] for r in know.sims if first and r["alpha_id"] in pending and r["alpha_id"] not in waiting
-                and json.loads(r["settings"] or "{}").get("region") == first and num(r["margin"]) * 10000 >= weak_bps}
+                and in_focus(json.loads(r["settings"] or "{}").get("region", "USA"), first, cfg) and num(r["margin"]) * 10000 >= weak_bps}
     # During `focus_push` the focus region goes before earlier passes too (Dec 26: four re-checks of earlier
     # passes errored ~1 min each at the head of the queue and no CHN alpha was reached before the session ended).
     lead = (lambda a: (a not in priority, a not in passed_before)) if first and not theme else \

@@ -1042,7 +1042,7 @@ class Knowledge:
         # shortfalls (Sharpe vs the region's bar, fitness vs 1.0)
         def reg(r):
             return json.loads(r["settings"] or "{}").get("region", "USA")
-        cands.sort(key=lambda r: (reg(r) != cfg.get("focus_region"),
+        cands.sort(key=lambda r: (brain_scope(reg(r), cfg)[0] != cfg.get("focus_region"),
                                   max(sharpe_bar(cfg, reg(r)) - num(r["sharpe"]), 1.0 - num(r["fitness"]))))
         base, jobs = cfg["settings"], []
         for r in cands:
