@@ -554,6 +554,52 @@ class Knowledge:
     def burned(self, expr):
         return bool(fields_in(expr) & self.burned_fields)
 
+    def push_region(self):
+        """The focus BRAIN region while `focus_push` runs (CAC2026: CHN until 2027-01-04), else None."""
+        cfg = self.cfg
+        focus = cfg.get("_focus_region") or cfg.get("focus_region")
+        today = cfg.get("_today")
+        if focus and today and (cfg.get("focus_push") or {}).get("until", "") >= today:
+            return focus
+        return None
+
+    def in_push(self, settings):
+        focus = self.push_region()
+        region = (json.loads(settings or "{}") if isinstance(settings, str) else settings or {}).get("region", "USA")
+        return bool(focus) and brain_scope(region, self.cfg)[0] == focus
+
+    def used_datasets(self, field_ds):
+        """Datasets of the alphas already submitted in the push region (user, 2026-12-28 "push harder on
+        china, i need 10"): every later CHN pass from other561/risk72 failed self-correlation 0.76-0.99 with
+        zqg9RARX/2r6nJKmY, so new ideas and repairs there go to other datasets."""
+        out = set()
+        for r in self.sims:
+            if r["alpha_id"] in self.submitted and self.in_push(r["settings"]):
+                label = json.loads(r["settings"] or "{}").get("region", "USA")
+                bases = {field_ds[f].split("@")[0] for f in fields_in(r["expression"]) if f in field_ds}
+                if r.get("dataset"):
+                    bases.add(r["dataset"].split("@")[0])
+                out |= {f"{b}@{label}" for b in bases}  # same delay only: CHN0 may still use them
+        # Also a dataset whose alphas failed self-correlation with a submitted push-region alpha twice or more
+        # (risk72@CHN: 0.81-0.84 with zqg9RARX, Dec 27).
+        mine = {r["alpha_id"] for r in self.sims if r["alpha_id"] in self.submitted and self.in_push(r["settings"])}
+        hits = Counter()
+        for r in self.sims:
+            c = self.checks.get(r["alpha_id"]) or {}
+            if r.get("dataset") and c.get("corr_with") in mine and "SELF_CORRELATION" in (c.get("failed") or ""):
+                hits[r["dataset"]] += 1
+        return out | {d for d, n in hits.items() if n >= 2}
+
+    def from_used(self, r, used, field_ds):
+        """True if this push-region alpha uses a dataset of an alpha already submitted there."""
+        if not used or not self.in_push(r["settings"]):
+            return False
+        label = json.loads(r["settings"] or "{}").get("region", "USA")
+        bases = {field_ds[f].split("@")[0] for f in fields_in(r["expression"]) if f in field_ds}
+        if r.get("dataset"):
+            bases.add(r["dataset"].split("@")[0])
+        return any(f"{b}@{label}" in used for b in bases)
+
     def check_is_stale(self, row, check):
         """True if this PASS was checked before BRAIN caught up with a submission sharing its data."""
         checked = parse_time(check.get("checked_at"))
@@ -695,6 +741,7 @@ class Knowledge:
         # Only regions whose fields are downloaded (a new region's datasets arrive over a few runs).
         have = {region_of(d) for _, d, _ in fields}
         shares = {g: w for g, w in self.region_weights().items() if g in have}
+        used = self.used_datasets({f: d for f, d, _ in fields})  # push region: datasets already submitted
         for attempt in range(n * 50):
             if len(out) >= n:
                 break
@@ -731,6 +778,8 @@ class Knowledge:
             # Universe first: smaller universes get their own groups, neutralisation, decay and truncation.
             # A field from another region (dataset "news12@EUR") is simulated in that region, with its profile.
             region = region_of(row["dataset"]) if row["dataset"] else "USA"
+            if row["dataset"] in used:
+                continue  # its other ideas failed self-correlation with the submitted one (CHN, Dec 28)
             if region != "USA":
                 prof = {**search, **cfg["regions"][region]}
                 universe = prof["universe"]
@@ -858,10 +907,12 @@ class Knowledge:
                       and self.repairable_universe(r)
                       and (focus or not r["window"] or r["window"] in windows)
                       and int(r["depth"] or 0) < max_depth
-                      and "subtract_corr" not in self.child_repairs[r["alpha_id"]]]
+                      and "subtract_corr" not in self.child_repairs[r["alpha_id"]]
+                      and not self.from_used(r, getattr(self, "_used", set()), getattr(self, "_field_ds", {}))]
         # Correlation-only failures first (subtraction can't fix weak years), then least-correlated:
         # they need the smallest change to get under 0.7.
-        candidates.sort(key=lambda r: ("NOT_ROBUST" in r["failed_checks"],
+        candidates.sort(key=lambda r: (focus is None and not self.in_push(r["settings"]),  # CHN push first
+                                       "NOT_ROBUST" in r["failed_checks"],
                                        num(self.checks.get(r["alpha_id"], {}).get("self_corr"), 1.0)))
         jobs = []
         for r in candidates:
@@ -1039,6 +1090,7 @@ class Knowledge:
                  and num(r["turnover"]) <= cap and set(r["failed_checks"].split(";")) <= weak
                  and not self.children[r["alpha_id"]] and int(r["depth"] or 0) < cfg["max_repair_depth"] + 2
                  and not self.crowded(r) and not self.burned(r["expression"])
+                 and not self.from_used(r, getattr(self, "_used", set()), getattr(self, "_field_ds", {}))
                  and json.loads(r["settings"] or "{}").get("region", "USA") != (cfg.get("power_pool_theme") or {}).get("region")]
         # Focus region first (user, 2026-12-25: China competition), then closest to the bar: the smaller of the two
         # shortfalls (Sharpe vs the region's bar, fitness vs 1.0)
@@ -1121,9 +1173,13 @@ class Knowledge:
         cfg, base = self.cfg, self.cfg["settings"]
         seen = set(done)
         fields_by_dataset = defaultdict(list)
+        field_ds = {}
         for field_id, dataset, kind in fields:
             fields_by_dataset[dataset].append(field_id)
             self.field_kind[field_id] = kind
+            field_ds[field_id] = dataset
+        used = self.used_datasets(field_ds) if focus is None else set()
+        self._used, self._field_ds = used, field_ds  # plan_regular_repairs skips them too
         # Unique alphas first (nobody else trades them), then correlation repairs: those already pass every
         # in-sample check.
         jobs = [] if focus else self.plan_unique_repairs(seen, min(budget, cfg.get("unique_repairs_per_cycle", 15)))
@@ -1147,8 +1203,12 @@ class Knowledge:
                       # by 2026-10-21 38 alphas had Sharpe >= 1.58 but fitness < 1, several stuck at depth 2.
                       and int(r["depth"] or 0) < max_depth + (2 if abs(num(r["sharpe"])) >= 2.0 else 0)
                       and abs(num(r["sharpe"])) >= min_sharpe
-                      and not self.children[r["alpha_id"]]]
-        candidates.sort(key=lambda r: (reward(r), abs(num(r["sharpe"]))), reverse=True)  # strongest first
+                      and not self.children[r["alpha_id"]]
+                      and not self.from_used(r, used, field_ds)]
+        # Strongest first; while `focus_push` runs, the push region's near-misses go first (user, 2026-12-28
+        # "push harder on china": ASI took ~770 of ~2,100 tests on Dec 27 through these repairs).
+        candidates.sort(key=lambda r: (focus is None and self.in_push(r["settings"]), reward(r),
+                                       abs(num(r["sharpe"]))), reverse=True)
         if len(jobs) >= budget:
             return jobs
         for r in candidates:
