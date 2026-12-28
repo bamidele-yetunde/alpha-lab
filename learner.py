@@ -483,7 +483,9 @@ class Knowledge:
             if sims[g] < cfg.get("region_probe_sims", 60):
                 factor = max(factor, 1.0)
             out[g] = round(prior.get(g, cfg.get("new_region_share", 0.06)) * factor, 4)
-            if g == cfg.get("_focus_region"):
+            # CHN0 (China Delay 0) is China too (Dec 28: it got 2 tests of ~2,000 on Dec 27 without the boost).
+            focus = cfg.get("_focus_region")
+            if focus and (g == focus or brain_scope(g, cfg)[0] == focus):
                 # User, 2026-12-25 ("push harder on china"): during `focus_push` its weak results don't shrink
                 # its share (CHN fell to ~16% of tests on Dec 25 with a 0.3 prior).
                 if (cfg.get("focus_push") or {}).get("until", "") >= cfg.get("_today", ""):
